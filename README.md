@@ -1,4 +1,4 @@
-# AI-Risk-Management-Copilot
+# AI Risk Management Copilot
 An AI Powered Enterprise Risk Management System
 # AI-Powered Risk Management System
 
