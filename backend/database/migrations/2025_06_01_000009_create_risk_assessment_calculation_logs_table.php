@@ -74,6 +74,13 @@ return new class extends Migration
                 'uq_risk_calc_logs_execution'
             );
 
+            // Composite Unique Key:
+            // Ensures execution belongs to a specific assessment.
+            $table->unique(
+                ['tenant_id', 'execution_id', 'assessment_id'],
+                'uq_risk_calc_logs_execution_assessment'
+            );
+
             // Indexes
             $table->index(
                 ['tenant_id', 'assessment_id'],
