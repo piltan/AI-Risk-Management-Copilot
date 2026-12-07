@@ -66,7 +66,12 @@ return new class extends Migration
             );
 
             $table->unique(
-                ['tenant_id', 'assessment_id', 'execution_id', 'result_code'],
+                [
+                    'tenant_id',
+                    'assessment_id',
+                    'execution_id',
+                    'result_code'
+                ],
                 'uq_risk_assessment_results_code'
             );
 
@@ -105,11 +110,13 @@ return new class extends Migration
             )->on('risk_assessments')
              ->restrictOnDelete();
 
-            // Foreign Key: Calculation Execution
+            // Composite Foreign Key:
+            // Ensures execution belongs to the same assessment.
             $table->foreign(
-                ['tenant_id', 'execution_id']
+                ['tenant_id', 'execution_id', 'assessment_id'],
+                'fk_results_execution_assessment'
             )->references(
-                ['tenant_id', 'execution_id']
+                ['tenant_id', 'execution_id', 'assessment_id']
             )->on('risk_assessment_calculation_logs')
              ->restrictOnDelete();
         });
