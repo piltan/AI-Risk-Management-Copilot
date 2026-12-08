@@ -10,113 +10,122 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('risk_assessment_calculation_steps', function (Blueprint $table) {
-
-            // Primary Key
             $table->uuid('id')->primary();
 
-            // Tenant Ownership
             $table->uuid('tenant_id');
-
-            // Calculation Execution Reference
             $table->uuid('execution_id');
+            $table->uuid('assessment_id');
+            $table->uuid('model_version_id');
 
-            // Formula Reference
             $table->uuid('formula_definition_id')->nullable();
 
-            // Step Information
             $table->unsignedInteger('step_number');
 
             $table->string('step_code', 100);
-
             $table->string('step_name', 200);
 
             $table->string('step_type', 40);
-            // SCORING, FINANCIAL, NORMALIZATION,
-            // CLASSIFICATION, CUSTOM
+            // INPUT, NORMALIZATION, FORMULA,
+            // AGGREGATION, CLASSIFICATION, OUTPUT
 
-            // Execution Status
-            $table->string('status', 30)
-                ->default('PENDING');
+            $table->string('status', 20)->default('PENDING');
             // PENDING, RUNNING, COMPLETED, FAILED, SKIPPED
 
-            // Formula Execution Data
             $table->text('expression')->nullable();
 
             $table->jsonb('input_values')->nullable();
-
             $table->jsonb('output_values')->nullable();
 
-            // Numeric Result
             $table->decimal('numeric_result', 24, 8)->nullable();
 
             $table->string('result_unit', 50)->nullable();
 
-            // Execution Metrics
             $table->timestampTz('started_at')->nullable();
-
             $table->timestampTz('finished_at')->nullable();
 
-            $table->unsignedInteger('duration_ms')->nullable();
+            $table->unsignedBigInteger('duration_ms')->nullable();
 
-            // Error Information
             $table->string('error_code', 100)->nullable();
-
             $table->text('error_message')->nullable();
 
-            // Additional Metadata
             $table->jsonb('metadata')->nullable();
 
-            // Timestamps
             $table->timestamps();
 
-            // Unique Constraints
+            // Unique constraints
             $table->unique(
                 ['tenant_id', 'id'],
-                'uq_risk_calc_steps_tenant_id'
+                'uq_calculation_steps_tenant_id'
             );
 
             $table->unique(
                 ['tenant_id', 'execution_id', 'step_number'],
-                'uq_risk_calc_steps_number'
+                'uq_calculation_steps_execution_number'
             );
 
             $table->unique(
                 ['tenant_id', 'execution_id', 'step_code'],
-                'uq_risk_calc_steps_code'
+                'uq_calculation_steps_execution_code'
             );
 
             // Indexes
             $table->index(
-                ['tenant_id', 'execution_id', 'status'],
-                'idx_risk_calc_steps_status'
+                ['tenant_id', 'assessment_id'],
+                'idx_calculation_steps_assessment'
+            );
+
+            $table->index(
+                ['tenant_id', 'execution_id'],
+                'idx_calculation_steps_execution'
+            );
+
+            $table->index(
+                ['tenant_id', 'model_version_id'],
+                'idx_calculation_steps_model_version'
             );
 
             $table->index(
                 ['tenant_id', 'formula_definition_id'],
-                'idx_risk_calc_steps_formula'
+                'idx_calculation_steps_formula'
             );
 
-            // Foreign Key: Tenant
+            $table->index(
+                ['tenant_id', 'status'],
+                'idx_calculation_steps_status'
+            );
+
+            // Foreign keys
             $table->foreign('tenant_id')
                 ->references('id')
                 ->on('tenants')
                 ->restrictOnDelete();
 
-            // Foreign Key: Calculation Execution
+            // Execution must belong to the same assessment
             $table->foreign(
-                ['tenant_id', 'execution_id']
-            )->references(
-                ['tenant_id', 'execution_id']
-            )->on('risk_assessment_calculation_logs')
-             ->cascadeOnDelete();
+                ['tenant_id', 'execution_id', 'assessment_id'],
+                'fk_calculation_steps_execution_assessment'
+            )
+                ->references(['tenant_id', 'execution_id', 'assessment_id'])
+                ->on('risk_assessment_calculation_logs')
+                ->restrictOnDelete();
 
-            // Foreign Key: Formula Definition
+            // Assessment must use the same model version
             $table->foreign(
-                ['tenant_id', 'formula_definition_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('assessment_formula_definitions')
-             ->restrictOnDelete();
+                ['tenant_id', 'assessment_id', 'model_version_id'],
+                'fk_calculation_steps_assessment_version'
+            )
+                ->references(['tenant_id', 'id', 'model_version_id'])
+                ->on('risk_assessments')
+                ->restrictOnDelete();
+
+            // Formula must belong to the same model version
+            $table->foreign(
+                ['tenant_id', 'formula_definition_id', 'model_version_id'],
+                'fk_calculation_steps_formula_version'
+            )
+                ->references(['tenant_id', 'id', 'model_version_id'])
+                ->on('assessment_formula_definitions')
+                ->restrictOnDelete();
         });
     }
 
