@@ -10,48 +10,33 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('risk_assessment_values', function (Blueprint $table) {
-
-            // Primary Key
             $table->uuid('id')->primary();
 
-            // Tenant Ownership
             $table->uuid('tenant_id');
-
-            // Assessment Reference
             $table->uuid('assessment_id');
-
-            // Model Version Reference
             $table->uuid('model_version_id');
-
-            // Dimension Reference
             $table->uuid('dimension_id');
 
-            // Selected Scale Level
             $table->uuid('scale_level_id')->nullable();
 
-            // Assessment Value
             $table->decimal('numeric_value', 12, 4)->nullable();
 
             $table->text('text_value')->nullable();
 
             $table->jsonb('value_metadata')->nullable();
 
-            // Source of Value
-            $table->string('value_source', 30)
-                ->default('USER');
+            $table->string('value_source', 30)->default('USER');
             // USER, IMPORT, AI_ACCEPTED, SYSTEM
 
-            // Approval State
             $table->boolean('is_confirmed')->default(false);
 
             $table->uuid('entered_by')->nullable();
 
             $table->timestampTz('confirmed_at')->nullable();
 
-            // Timestamps
             $table->timestamps();
 
-            // Unique Constraints
+            // Unique constraints
             $table->unique(
                 ['tenant_id', 'id'],
                 'uq_risk_assessment_values_tenant_id'
@@ -59,56 +44,69 @@ return new class extends Migration
 
             $table->unique(
                 ['tenant_id', 'assessment_id', 'dimension_id'],
-                'uq_risk_assessment_values_dimension'
+                'uq_risk_assessment_values_assessment_dimension'
             );
 
             // Indexes
             $table->index(
                 ['tenant_id', 'assessment_id'],
-                'idx_risk_assessment_values_assessment'
+                'idx_assessment_values_assessment'
             );
 
             $table->index(
                 ['tenant_id', 'dimension_id'],
-                'idx_risk_assessment_values_dimension'
+                'idx_assessment_values_dimension'
             );
 
             $table->index(
                 ['tenant_id', 'scale_level_id'],
-                'idx_risk_assessment_values_scale'
+                'idx_assessment_values_scale_level'
             );
 
-            // Foreign Key: Tenant
+            $table->index(
+                ['tenant_id', 'value_source'],
+                'idx_assessment_values_source'
+            );
+
+            $table->index(
+                ['tenant_id', 'is_confirmed'],
+                'idx_assessment_values_confirmed'
+            );
+
+            // Foreign keys
+
             $table->foreign('tenant_id')
                 ->references('id')
                 ->on('tenants')
                 ->restrictOnDelete();
 
-            // Foreign Key: Assessment
+            // Assessment and model version must match
             $table->foreign(
-                ['tenant_id', 'assessment_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('risk_assessments')
-             ->cascadeOnDelete();
+                ['tenant_id', 'assessment_id', 'model_version_id'],
+                'fk_assessment_values_assessment_version'
+            )
+                ->references(['tenant_id', 'id', 'model_version_id'])
+                ->on('risk_assessments')
+                ->restrictOnDelete();
 
-            // Foreign Key: Dimension
+            // Dimension must belong to the same model version
             $table->foreign(
-                ['tenant_id', 'dimension_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('assessment_dimensions')
-             ->restrictOnDelete();
+                ['tenant_id', 'dimension_id', 'model_version_id'],
+                'fk_assessment_values_dimension_version'
+            )
+                ->references(['tenant_id', 'id', 'model_version_id'])
+                ->on('assessment_dimensions')
+                ->restrictOnDelete();
 
-            // Foreign Key: Scale Level
+            // Scale level must belong to the selected dimension
             $table->foreign(
-                ['tenant_id', 'scale_level_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('assessment_scale_levels')
-             ->restrictOnDelete();
+                ['tenant_id', 'scale_level_id', 'dimension_id'],
+                'fk_assessment_values_scale_dimension'
+            )
+                ->references(['tenant_id', 'id', 'dimension_id'])
+                ->on('assessment_scale_levels')
+                ->restrictOnDelete();
 
-            // Foreign Key: Entered By
             $table->foreign('entered_by')
                 ->references('id')
                 ->on('users')
