@@ -17,22 +17,18 @@ return new class extends Migration
 
             $table->string('code', 100);
             $table->string('name', 200);
-            $table->text('description')->nullable();
 
-            $table->string('dimension_type', 30);
-            // LIKELIHOOD, IMPACT, CUSTOM
-
-            $table->string('measurement_type', 30)
-                ->default('QUALITATIVE');
-            // QUALITATIVE, QUANTITATIVE, SEMI_QUANTITATIVE
+            $table->string('dimension_type', 50);
+            $table->string('measurement_type', 30);
 
             $table->boolean('is_required')->default(true);
             $table->boolean('is_active')->default(true);
 
-            $table->unsignedSmallInteger('display_order')->default(0);
+            $table->unsignedInteger('display_order')->default(0);
 
             $table->timestamps();
 
+            // Unique constraints
             $table->unique(
                 ['tenant_id', 'id'],
                 'uq_assessment_dimensions_tenant_id'
@@ -40,20 +36,44 @@ return new class extends Migration
 
             $table->unique(
                 ['tenant_id', 'model_version_id', 'code'],
-                'uq_assessment_dimensions_code'
+                'uq_assessment_dimensions_version_code'
             );
 
-            $table->foreign(
-                ['tenant_id', 'model_version_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('assessment_model_versions')
-             ->cascadeOnDelete();
+            // Required for composite foreign keys
+            $table->unique(
+                ['tenant_id', 'id', 'model_version_id'],
+                'uq_assessment_dimensions_tenant_id_version'
+            );
+
+            // Indexes
+            $table->index(
+                ['tenant_id', 'model_version_id'],
+                'idx_assessment_dimensions_model_version'
+            );
 
             $table->index(
-                ['tenant_id', 'model_version_id', 'display_order'],
-                'idx_assessment_dimensions_order'
+                ['tenant_id', 'dimension_type'],
+                'idx_assessment_dimensions_type'
             );
+
+            $table->index(
+                ['tenant_id', 'is_active'],
+                'idx_assessment_dimensions_active'
+            );
+
+            // Foreign keys
+            $table->foreign('tenant_id')
+                ->references('id')
+                ->on('tenants')
+                ->restrictOnDelete();
+
+            $table->foreign(
+                ['tenant_id', 'model_version_id'],
+                'fk_assessment_dimensions_model_version'
+            )
+                ->references(['tenant_id', 'id'])
+                ->on('assessment_model_versions')
+                ->restrictOnDelete();
         });
     }
 
