@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
@@ -16,14 +17,13 @@ class SetTenantContext
         Request $request,
         Closure $next
     ): Response {
-        // This attribute must be populated by the
-        // tenant-resolution middleware after authorization.
         $tenantId = $request->attributes->get('tenant_id');
+        $userId = Auth::id();
 
-        if (!$tenantId) {
+        if (!$tenantId || !$userId) {
             throw new UnauthorizedHttpException(
                 'Bearer',
-                'Tenant context is required.'
+                'Validated tenant context is required.'
             );
         }
 
@@ -32,10 +32,16 @@ class SetTenantContext
         $connection->beginTransaction();
 
         try {
-            // Set tenant context for the current transaction only.
+            // Set transaction-local user context.
+            $connection->select(
+                "SELECT set_config('app.user_id', ?, true)",
+                [(string) $userId]
+            );
+
+            // Set transaction-local tenant context.
             $connection->select(
                 "SELECT set_config('app.tenant_id', ?, true)",
-                [$tenantId]
+                [(string) $tenantId]
             );
 
             $response = $next($request);
@@ -43,6 +49,7 @@ class SetTenantContext
             $connection->commit();
 
             return $response;
+
         } catch (Throwable $exception) {
             if ($connection->transactionLevel() > 0) {
                 $connection->rollBack();
