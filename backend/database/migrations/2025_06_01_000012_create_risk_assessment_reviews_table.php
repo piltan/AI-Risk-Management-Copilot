@@ -49,6 +49,12 @@ return new class extends Migration
                 'uq_risk_assessment_reviews_round'
             );
 
+            // Required for composite approval foreign key
+            $table->unique(
+                ['tenant_id', 'id', 'assessment_id'],
+                'uq_assessment_reviews_tenant_id_assessment'
+            );
+
             // Indexes
             $table->index(
                 ['tenant_id', 'assessment_id'],
