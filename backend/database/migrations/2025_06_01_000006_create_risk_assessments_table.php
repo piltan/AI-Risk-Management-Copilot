@@ -3,6 +3,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -10,23 +11,14 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('risk_assessments', function (Blueprint $table) {
-
-            // Primary Key
             $table->uuid('id')->primary();
 
-            // Tenant Ownership
             $table->uuid('tenant_id');
-
-            // Risk Reference
             $table->uuid('risk_id');
-
-            // Assessment Model Reference
             $table->uuid('model_version_id');
 
-            // Baseline Assessment Reference
             $table->uuid('baseline_assessment_id')->nullable();
 
-            // Assessment Information
             $table->string('assessment_type', 30);
             // INHERENT, RESIDUAL, TARGET
 
@@ -36,52 +28,49 @@ return new class extends Migration
             // DRAFT, IN_PROGRESS, PENDING_REVIEW,
             // APPROVED, REJECTED, ARCHIVED
 
-            $table->string('assessment_method', 30)
-                ->default('HYBRID');
+            $table->string('assessment_method', 30)->default('HYBRID');
 
             $table->text('description')->nullable();
 
-            // Assessment Dates
             $table->timestampTz('assessed_at')->nullable();
-
             $table->timestampTz('valid_until')->nullable();
 
-            // Assessment Ownership
             $table->uuid('assessed_by')->nullable();
-
             $table->uuid('created_by')->nullable();
 
-            // Workflow Dates
             $table->timestampTz('submitted_at')->nullable();
-
             $table->timestampTz('completed_at')->nullable();
 
-            // Additional Metadata
             $table->jsonb('metadata')->nullable();
 
-            // Timestamps
             $table->timestamps();
 
-            // Unique Constraints
+            // Unique constraints
             $table->unique(
                 ['tenant_id', 'id'],
                 'uq_risk_assessments_tenant_id'
             );
 
             $table->unique(
-                [
-                    'tenant_id',
-                    'risk_id',
-                    'assessment_type',
-                    'revision_number'
-                ],
-                'uq_risk_assessments_revision'
+                ['tenant_id', 'risk_id', 'assessment_type', 'revision_number'],
+                'uq_risk_assessments_risk_type_revision'
+            );
+
+            // Required for composite foreign keys
+            $table->unique(
+                ['tenant_id', 'id', 'risk_id'],
+                'uq_risk_assessments_tenant_id_risk'
+            );
+
+            $table->unique(
+                ['tenant_id', 'id', 'model_version_id'],
+                'uq_risk_assessments_tenant_id_model_version'
             );
 
             // Indexes
             $table->index(
-                ['tenant_id', 'risk_id', 'assessment_type'],
-                'idx_risk_assessments_risk_type'
+                ['tenant_id', 'risk_id'],
+                'idx_risk_assessments_risk'
             );
 
             $table->index(
@@ -90,60 +79,71 @@ return new class extends Migration
             );
 
             $table->index(
-                ['tenant_id', 'status'],
-                'idx_risk_assessments_status'
+                ['tenant_id', 'assessment_type', 'status'],
+                'idx_risk_assessments_type_status'
             );
 
             $table->index(
-                ['tenant_id', 'assessed_at'],
-                'idx_risk_assessments_assessed_at'
+                ['tenant_id', 'assessed_by'],
+                'idx_risk_assessments_assessed_by'
             );
 
-            // Foreign Key: Tenant
+            $table->index(
+                ['tenant_id', 'created_by'],
+                'idx_risk_assessments_created_by'
+            );
+
+            // Foreign keys
             $table->foreign('tenant_id')
                 ->references('id')
                 ->on('tenants')
                 ->restrictOnDelete();
 
-            // Foreign Key: Risk (Tenant-aware)
             $table->foreign(
                 ['tenant_id', 'risk_id'],
                 'fk_risk_assessments_risk'
-            )->references(
-                ['tenant_id', 'id']
-            )->on('risks')
-             ->restrictOnDelete();
+            )
+                ->references(['tenant_id', 'id'])
+                ->on('risks')
+                ->restrictOnDelete();
 
-            // Foreign Key: Assessment Model Version
             $table->foreign(
                 ['tenant_id', 'model_version_id'],
                 'fk_risk_assessments_model_version'
-            )->references(
-                ['tenant_id', 'id']
-            )->on('assessment_model_versions')
-             ->restrictOnDelete();
+            )
+                ->references(['tenant_id', 'id'])
+                ->on('assessment_model_versions')
+                ->restrictOnDelete();
 
-            // Foreign Key: Baseline Assessment
+            // Baseline must belong to the same tenant and risk
             $table->foreign(
-                ['tenant_id', 'baseline_assessment_id'],
+                ['tenant_id', 'baseline_assessment_id', 'risk_id'],
                 'fk_risk_assessments_baseline'
-            )->references(
-                ['tenant_id', 'id']
-            )->on('risk_assessments')
-             ->restrictOnDelete();
+            )
+                ->references(['tenant_id', 'id', 'risk_id'])
+                ->on('risk_assessments')
+                ->restrictOnDelete();
 
-            // Foreign Key: Assessed By
             $table->foreign('assessed_by')
                 ->references('id')
                 ->on('users')
                 ->nullOnDelete();
 
-            // Foreign Key: Created By
             $table->foreign('created_by')
                 ->references('id')
                 ->on('users')
                 ->nullOnDelete();
         });
+
+        // Prevent an assessment from referencing itself as baseline
+        DB::statement("
+            ALTER TABLE risk_assessments
+            ADD CONSTRAINT chk_risk_assessments_baseline_not_self
+            CHECK (
+                baseline_assessment_id IS NULL
+                OR baseline_assessment_id <> id
+            )
+        ");
     }
 
     public function down(): void
