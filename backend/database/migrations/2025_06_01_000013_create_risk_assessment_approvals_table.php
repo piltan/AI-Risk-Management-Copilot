@@ -92,11 +92,12 @@ return new class extends Migration
                 ->on('risk_assessments')
                 ->restrictOnDelete();
 
+            // Review must belong to the same assessment
             $table->foreign(
-                ['tenant_id', 'review_id'],
-                'fk_assessment_approvals_review'
+                ['tenant_id', 'review_id', 'assessment_id'],
+                'fk_assessment_approvals_review_assessment'
             )
-                ->references(['tenant_id', 'id'])
+                ->references(['tenant_id', 'id', 'assessment_id'])
                 ->on('risk_assessment_reviews')
                 ->restrictOnDelete();
 
