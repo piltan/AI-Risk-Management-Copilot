@@ -3,6 +3,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -14,21 +15,21 @@ return new class extends Migration
 
             $table->uuid('tenant_id');
             $table->uuid('assessment_id');
+
             $table->uuid('review_id')->nullable();
 
             $table->unsignedInteger('approval_round')->default(1);
 
-            $table->string('approval_type', 30)->default('FINAL');
-            // FINAL, MANAGEMENT, RISK_OWNER, COMPLIANCE
+            $table->string('approval_type', 30);
 
-            $table->string('decision', 30)->default('PENDING');
-            // PENDING, APPROVED, REJECTED, REVOKED
+            $table->string('decision', 20)->default('PENDING');
 
-            $table->string('approval_level', 50)->nullable();
+            $table->unsignedSmallInteger('approval_level')->default(1);
 
-            $table->uuid('approver_id')->nullable();
+            $table->uuid('approver_id');
 
             $table->text('comments')->nullable();
+
             $table->text('rejection_reason')->nullable();
             $table->text('revocation_reason')->nullable();
 
@@ -47,65 +48,112 @@ return new class extends Migration
                 'uq_risk_assessment_approvals_tenant_id'
             );
 
+            // Supports multiple approvers in the same round and level.
             $table->unique(
-                ['tenant_id', 'assessment_id', 'approval_round'],
-                'uq_risk_assessment_approvals_round'
-            );
-
-            // Indexes
-            $table->index(
-                ['tenant_id', 'assessment_id'],
-                'idx_assessment_approvals_assessment'
-            );
-
-            $table->index(
-                ['tenant_id', 'decision'],
-                'idx_assessment_approvals_decision'
-            );
-
-            $table->index(
-                ['tenant_id', 'approver_id'],
-                'idx_assessment_approvals_approver'
-            );
-
-            $table->index(
-                ['tenant_id', 'approval_type'],
-                'idx_assessment_approvals_type'
-            );
-
-            $table->index(
-                ['tenant_id', 'decided_at'],
-                'idx_assessment_approvals_decided'
+                [
+                    'tenant_id',
+                    'assessment_id',
+                    'approval_round',
+                    'approval_type',
+                    'approval_level',
+                    'approver_id'
+                ],
+                'uq_risk_assessment_approval_assignment'
             );
 
             // Foreign keys
-            $table->foreign('tenant_id')
+            $table->foreign('tenant_id', 'fk_risk_approvals_tenant')
                 ->references('id')
                 ->on('tenants')
-                ->restrictOnDelete();
+                ->cascadeOnDelete();
 
             $table->foreign(
                 ['tenant_id', 'assessment_id'],
-                'fk_assessment_approvals_assessment'
-            )
-                ->references(['tenant_id', 'id'])
-                ->on('risk_assessments')
-                ->restrictOnDelete();
+                'fk_risk_approvals_assessment'
+            )->references(
+                ['tenant_id', 'id']
+            )->on('risk_assessments')
+                ->cascadeOnDelete();
 
-            // Review must belong to the same assessment
+            // A review is optional, but when supplied it must belong
+            // to the same assessment and tenant.
             $table->foreign(
                 ['tenant_id', 'review_id', 'assessment_id'],
-                'fk_assessment_approvals_review_assessment'
-            )
-                ->references(['tenant_id', 'id', 'assessment_id'])
-                ->on('risk_assessment_reviews')
-                ->restrictOnDelete();
+                'fk_risk_approvals_review'
+            )->references(
+                ['tenant_id', 'id', 'assessment_id']
+            )->on('risk_assessment_reviews')
+                ->cascadeOnDelete();
 
-            $table->foreign('approver_id')
+            $table->foreign('approver_id', 'fk_risk_approvals_approver')
                 ->references('id')
                 ->on('users')
-                ->nullOnDelete();
+                ->restrictOnDelete();
+
+            // Indexes
+            $table->index(
+                ['tenant_id', 'assessment_id', 'decision'],
+                'idx_risk_approvals_assessment_decision'
+            );
+
+            $table->index(
+                ['tenant_id', 'approver_id', 'decision'],
+                'idx_risk_approvals_approver_decision'
+            );
+
+            $table->index(
+                ['tenant_id', 'assessment_id', 'approval_round', 'approval_level'],
+                'idx_risk_approvals_round_level'
+            );
         });
+
+        DB::statement("
+            ALTER TABLE risk_assessment_approvals
+            ADD CONSTRAINT chk_risk_approvals_round_positive
+            CHECK (approval_round > 0)
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_approvals
+            ADD CONSTRAINT chk_risk_approvals_level_positive
+            CHECK (approval_level > 0)
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_approvals
+            ADD CONSTRAINT chk_risk_approvals_type
+            CHECK (
+                approval_type IN (
+                    'FINAL',
+                    'MANAGEMENT',
+                    'RISK_OWNER',
+                    'COMPLIANCE'
+                )
+            )
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_approvals
+            ADD CONSTRAINT chk_risk_approvals_decision
+            CHECK (
+                decision IN (
+                    'PENDING',
+                    'APPROVED',
+                    'REJECTED',
+                    'REVOKED'
+                )
+            )
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_approvals
+            ADD CONSTRAINT chk_risk_approvals_decision_dates
+            CHECK (
+                (decision = 'PENDING' OR decided_at IS NOT NULL)
+                AND
+                (decision <> 'REVOKED' OR revoked_at IS NOT NULL)
+            )
+        ");
     }
 
     public function down(): void
