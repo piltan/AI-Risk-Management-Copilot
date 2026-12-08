@@ -12,21 +12,32 @@ return new class extends Migration
         DO $$
         DECLARE
             table_record RECORD;
-            policy_name TEXT;
+            tenant_context TEXT;
+            user_context TEXT;
         BEGIN
-            FOR table_record IN
-                SELECT
-                    table_schema,
-                    table_name
-                FROM information_schema.columns
-                WHERE table_schema = current_schema()
-                  AND column_name = 'tenant_id'
-                  AND table_name <> 'tenants'
-                GROUP BY table_schema, table_name
-            LOOP
-                policy_name :=
-                    'tenant_isolation_policy';
+            tenant_context :=
+                'NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid';
 
+            user_context :=
+                'NULLIF(current_setting(''app.user_id'', true), '''')::uuid';
+
+            /*
+             * 1. Enable RLS on all tables containing tenant_id.
+             *    tenant_user_memberships is handled separately.
+             */
+            FOR table_record IN
+                SELECT DISTINCT
+                    c.table_schema,
+                    c.table_name
+                FROM information_schema.columns c
+                JOIN information_schema.tables t
+                  ON t.table_schema = c.table_schema
+                 AND t.table_name = c.table_name
+                WHERE c.column_name = 'tenant_id'
+                  AND c.table_schema = current_schema()
+                  AND t.table_type = 'BASE TABLE'
+                  AND c.table_name <> 'tenant_user_memberships'
+            LOOP
                 EXECUTE format(
                     'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
                     table_record.table_schema,
@@ -40,34 +51,119 @@ return new class extends Migration
                 );
 
                 EXECUTE format(
-                    'DROP POLICY IF EXISTS %I ON %I.%I',
-                    policy_name,
+                    'DROP POLICY IF EXISTS tenant_isolation_policy ON %I.%I',
                     table_record.table_schema,
                     table_record.table_name
                 );
 
                 EXECUTE format(
-                    'CREATE POLICY %I ON %I.%I
+                    'CREATE POLICY tenant_isolation_policy
+                     ON %I.%I
                      FOR ALL
-                     USING (
-                         tenant_id =
-                         NULLIF(
-                             current_setting(''app.tenant_id'', true),
-                             ''''
-                         )::uuid
-                     )
-                     WITH CHECK (
-                         tenant_id =
-                         NULLIF(
-                             current_setting(''app.tenant_id'', true),
-                             ''''
-                         )::uuid
-                     )',
-                    policy_name,
+                     USING (tenant_id = %s)
+                     WITH CHECK (tenant_id = %s)',
                     table_record.table_schema,
-                    table_record.table_name
+                    table_record.table_name,
+                    tenant_context,
+                    tenant_context
                 );
             END LOOP;
+
+            /*
+             * 2. Special RLS policy for tenant_user_memberships.
+             *
+             * Users can only SELECT their own memberships.
+             * Before tenant selection, app.tenant_id may be NULL.
+             * After tenant selection, access is limited to that tenant.
+             *
+             * No INSERT / UPDATE / DELETE policy is created here.
+             */
+            IF to_regclass(
+                format('%I.%I', current_schema(), 'tenant_user_memberships')
+            ) IS NULL THEN
+                RAISE EXCEPTION
+                    'tenant_user_memberships table must exist before RLS migration';
+            END IF;
+
+            EXECUTE format(
+                'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
+                current_schema(),
+                'tenant_user_memberships'
+            );
+
+            EXECUTE format(
+                'ALTER TABLE %I.%I FORCE ROW LEVEL SECURITY',
+                current_schema(),
+                'tenant_user_memberships'
+            );
+
+            EXECUTE format(
+                'DROP POLICY IF EXISTS membership_self_select_policy ON %I.%I',
+                current_schema(),
+                'tenant_user_memberships'
+            );
+
+            EXECUTE format(
+                'CREATE POLICY membership_self_select_policy
+                 ON %I.%I
+                 FOR SELECT
+                 USING (
+                     user_id = %s
+                     AND (
+                         NULLIF(
+                             current_setting(''app.tenant_id'', true),
+                             ''''
+                         ) IS NULL
+                         OR tenant_id = %s
+                     )
+                 )',
+                current_schema(),
+                'tenant_user_memberships',
+                user_context,
+                tenant_context
+            );
+
+            /*
+             * 3. Special RLS policy for tenants.
+             *
+             * A user can access only the currently selected tenant.
+             */
+            IF to_regclass(
+                format('%I.%I', current_schema(), 'tenants')
+            ) IS NULL THEN
+                RAISE EXCEPTION
+                    'tenants table does not exist';
+            END IF;
+
+            EXECUTE format(
+                'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
+                current_schema(),
+                'tenants'
+            );
+
+            EXECUTE format(
+                'ALTER TABLE %I.%I FORCE ROW LEVEL SECURITY',
+                current_schema(),
+                'tenants'
+            );
+
+            EXECUTE format(
+                'DROP POLICY IF EXISTS tenant_self_access_policy ON %I.%I',
+                current_schema(),
+                'tenants'
+            );
+
+            EXECUTE format(
+                'CREATE POLICY tenant_self_access_policy
+                 ON %I.%I
+                 FOR ALL
+                 USING (id = %s)
+                 WITH CHECK (id = %s)',
+                current_schema(),
+                'tenants',
+                tenant_context,
+                tenant_context
+            );
         END
         $$;
         SQL);
@@ -80,19 +176,23 @@ return new class extends Migration
         DECLARE
             table_record RECORD;
         BEGIN
+            /*
+             * 1. Remove RLS from tenant_id tables.
+             */
             FOR table_record IN
-                SELECT
-                    table_schema,
-                    table_name
-                FROM information_schema.columns
-                WHERE table_schema = current_schema()
-                  AND column_name = 'tenant_id'
-                  AND table_name <> 'tenants'
-                GROUP BY table_schema, table_name
+                SELECT DISTINCT
+                    c.table_schema,
+                    c.table_name
+                FROM information_schema.columns c
+                JOIN information_schema.tables t
+                  ON t.table_schema = c.table_schema
+                 AND t.table_name = c.table_name
+                WHERE c.column_name = 'tenant_id'
+                  AND c.table_schema = current_schema()
+                  AND t.table_type = 'BASE TABLE'
             LOOP
                 EXECUTE format(
-                    'DROP POLICY IF EXISTS tenant_isolation_policy
-                     ON %I.%I',
+                    'DROP POLICY IF EXISTS tenant_isolation_policy ON %I.%I',
                     table_record.table_schema,
                     table_record.table_name
                 );
@@ -109,6 +209,60 @@ return new class extends Migration
                     table_record.table_name
                 );
             END LOOP;
+
+            /*
+             * 2. Remove special membership policy.
+             */
+            IF to_regclass(
+                format('%I.%I', current_schema(), 'tenant_user_memberships')
+            ) IS NOT NULL THEN
+
+                EXECUTE format(
+                    'DROP POLICY IF EXISTS membership_self_select_policy
+                     ON %I.%I',
+                    current_schema(),
+                    'tenant_user_memberships'
+                );
+
+                EXECUTE format(
+                    'ALTER TABLE %I.%I NO FORCE ROW LEVEL SECURITY',
+                    current_schema(),
+                    'tenant_user_memberships'
+                );
+
+                EXECUTE format(
+                    'ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY',
+                    current_schema(),
+                    'tenant_user_memberships'
+                );
+            END IF;
+
+            /*
+             * 3. Remove special tenants policy.
+             */
+            IF to_regclass(
+                format('%I.%I', current_schema(), 'tenants')
+            ) IS NOT NULL THEN
+
+                EXECUTE format(
+                    'DROP POLICY IF EXISTS tenant_self_access_policy
+                     ON %I.%I',
+                    current_schema(),
+                    'tenants'
+                );
+
+                EXECUTE format(
+                    'ALTER TABLE %I.%I NO FORCE ROW LEVEL SECURITY',
+                    current_schema(),
+                    'tenants'
+                );
+
+                EXECUTE format(
+                    'ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY',
+                    current_schema(),
+                    'tenants'
+                );
+            END IF;
         END
         $$;
         SQL);
