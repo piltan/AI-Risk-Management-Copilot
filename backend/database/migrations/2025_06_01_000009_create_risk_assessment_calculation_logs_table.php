@@ -3,6 +3,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -10,60 +11,40 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('risk_assessment_calculation_logs', function (Blueprint $table) {
-
-            // Primary Key
             $table->uuid('id')->primary();
 
-            // Tenant Ownership
             $table->uuid('tenant_id');
-
-            // Assessment Reference
             $table->uuid('assessment_id');
 
-            // Execution Information
             $table->uuid('execution_id');
 
-            $table->string('execution_type', 40)
+            $table->string('execution_type', 50)
                 ->default('FULL_ASSESSMENT');
-            // FULL_ASSESSMENT, PARTIAL, REASSESSMENT
 
-            $table->string('status', 30)
+            $table->string('status', 20)
                 ->default('PENDING');
-            // PENDING, RUNNING, COMPLETED, FAILED
 
-            // Engine Information
-            $table->string('engine_name', 100)
-                ->default('RiskCalculationEngine');
-
+            $table->string('engine_name', 100)->nullable();
             $table->string('engine_version', 50)->nullable();
 
-            // Input and Output Summary
             $table->jsonb('input_summary')->nullable();
-
             $table->jsonb('output_summary')->nullable();
 
-            // Execution Metrics
             $table->timestampTz('started_at')->nullable();
-
             $table->timestampTz('finished_at')->nullable();
 
-            $table->unsignedInteger('duration_ms')->nullable();
+            $table->unsignedBigInteger('duration_ms')->nullable();
 
-            // Error Information
             $table->string('error_code', 100)->nullable();
-
             $table->text('error_message')->nullable();
 
-            // Execution Actor
             $table->uuid('executed_by')->nullable();
 
-            // Additional Metadata
             $table->jsonb('metadata')->nullable();
 
-            // Timestamps
             $table->timestamps();
 
-            // Unique Constraints
+            // Unique constraints
             $table->unique(
                 ['tenant_id', 'id'],
                 'uq_risk_calc_logs_tenant_id'
@@ -71,25 +52,38 @@ return new class extends Migration
 
             $table->unique(
                 ['tenant_id', 'execution_id'],
-                'uq_risk_calc_logs_execution'
+                'uq_risk_calc_logs_tenant_execution'
             );
 
-            // Composite Unique Key:
-            // Ensures execution belongs to a specific assessment.
+            // Required by Migration 10 and Migration 11
             $table->unique(
                 ['tenant_id', 'execution_id', 'assessment_id'],
                 'uq_risk_calc_logs_execution_assessment'
             );
 
+            // Foreign keys
+            $table->foreign('tenant_id', 'fk_risk_calc_logs_tenant')
+                ->references('id')
+                ->on('tenants')
+                ->cascadeOnDelete();
+
+            $table->foreign(
+                ['tenant_id', 'assessment_id'],
+                'fk_risk_calc_logs_assessment'
+            )->references(
+                ['tenant_id', 'id']
+            )->on('risk_assessments')
+                ->cascadeOnDelete();
+
+            $table->foreign('executed_by', 'fk_risk_calc_logs_executor')
+                ->references('id')
+                ->on('users')
+                ->nullOnDelete();
+
             // Indexes
             $table->index(
-                ['tenant_id', 'assessment_id'],
-                'idx_risk_calc_logs_assessment'
-            );
-
-            $table->index(
-                ['tenant_id', 'status'],
-                'idx_risk_calc_logs_status'
+                ['tenant_id', 'assessment_id', 'status'],
+                'idx_risk_calc_logs_assessment_status'
             );
 
             $table->index(
@@ -97,26 +91,52 @@ return new class extends Migration
                 'idx_risk_calc_logs_started_at'
             );
 
-            // Foreign Key: Tenant
-            $table->foreign('tenant_id')
-                ->references('id')
-                ->on('tenants')
-                ->restrictOnDelete();
-
-            // Foreign Key: Assessment
-            $table->foreign(
-                ['tenant_id', 'assessment_id']
-            )->references(
-                ['tenant_id', 'id']
-            )->on('risk_assessments')
-             ->restrictOnDelete();
-
-            // Foreign Key: Executed By
-            $table->foreign('executed_by')
-                ->references('id')
-                ->on('users')
-                ->nullOnDelete();
+            $table->index(
+                ['tenant_id', 'execution_type', 'status'],
+                'idx_risk_calc_logs_type_status'
+            );
         });
+
+        DB::statement("
+            ALTER TABLE risk_assessment_calculation_logs
+            ADD CONSTRAINT chk_risk_calc_logs_status
+            CHECK (
+                status IN (
+                    'PENDING',
+                    'RUNNING',
+                    'COMPLETED',
+                    'FAILED'
+                )
+            )
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_calculation_logs
+            ADD CONSTRAINT chk_risk_calc_logs_execution_type
+            CHECK (
+                execution_type IN (
+                    'FULL_ASSESSMENT'
+                )
+            )
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_calculation_logs
+            ADD CONSTRAINT chk_risk_calc_logs_duration
+            CHECK (
+                duration_ms IS NULL OR duration_ms >= 0
+            )
+        ");
+
+        DB::statement("
+            ALTER TABLE risk_assessment_calculation_logs
+            ADD CONSTRAINT chk_risk_calc_logs_finished
+            CHECK (
+                finished_at IS NULL
+                OR started_at IS NULL
+                OR finished_at >= started_at
+            )
+        ");
     }
 
     public function down(): void
