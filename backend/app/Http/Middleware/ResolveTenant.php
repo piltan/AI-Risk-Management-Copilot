@@ -19,8 +19,8 @@ class ResolveTenant
 
         $userId = Auth::id();
 
-        if (!$userId || !Str::isUuid((string) $userId)) {
-            abort(401, 'Unauthenticated or invalid user identity.');
+        if ($userId === null) {
+            abort(401, 'Unauthenticated.');
         }
 
         $routeTenantId = $request->route('tenant_id');
@@ -29,9 +29,13 @@ class ResolveTenant
         if (
             $routeTenantId !== null &&
             $headerTenantId !== null &&
-            !hash_equals(
-                strtolower((string) $routeTenantId),
-                strtolower((string) $headerTenantId)
+            (
+                !is_string($routeTenantId) ||
+                !is_string($headerTenantId) ||
+                !hash_equals(
+                    strtolower($routeTenantId),
+                    strtolower($headerTenantId)
+                )
             )
         ) {
             abort(400, 'Conflicting tenant identifiers.');
@@ -57,14 +61,20 @@ class ResolveTenant
                 $tenantId
             ) {
 
-                // Initialize transaction-local user context.
+                // Set the authenticated user context.
                 $connection->select(
                     "SELECT set_config('app.user_id', ?, true)",
                     [(string) $userId]
                 );
 
-                // RLS allows the user to read only their own
-                // membership records during tenant resolution.
+                // Clear any previous tenant context.
+                $connection->select(
+                    "SELECT set_config('app.tenant_id', ?, true)",
+                    ['']
+                );
+
+                // Retrieve only the authenticated user's
+                // active membership for the requested tenant.
                 return $connection
                     ->table('tenant_user_memberships')
                     ->select([
@@ -91,7 +101,6 @@ class ResolveTenant
             abort(403, 'Active tenant membership required.');
         }
 
-        // Store validated tenant information in request attributes.
         $request->attributes->set(
             'tenant_id',
             (string) $membership->tenant_id
