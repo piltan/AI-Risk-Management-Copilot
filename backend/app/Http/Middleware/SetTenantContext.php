@@ -26,8 +26,7 @@ class SetTenantContext
         );
 
         if (
-            !$userId ||
-            !Str::isUuid((string) $userId) ||
+            $userId === null ||
             !is_string($tenantId) ||
             !Str::isUuid($tenantId) ||
             !is_string($membershipId) ||
@@ -48,7 +47,7 @@ class SetTenantContext
                 $membershipId
             ) {
 
-                // Set transaction-local security context.
+                // Initialize transaction-local security context.
                 $connection->select(
                     "SELECT set_config('app.user_id', ?, true)",
                     [(string) $userId]
@@ -82,17 +81,18 @@ class SetTenantContext
                     ->first();
 
                 if (!$membership) {
-                    abort(403, 'Tenant membership is no longer valid.');
+                    abort(
+                        403,
+                        'Tenant membership is no longer valid.'
+                    );
                 }
 
-                // Refresh the role from the validated database record.
+                // Always use the current database role.
                 $request->attributes->set(
                     'tenant_role',
                     $membership->role_code
                 );
 
-                // Keep the transaction and RLS context alive
-                // throughout normal request processing.
                 return $next($request);
             }
         );
