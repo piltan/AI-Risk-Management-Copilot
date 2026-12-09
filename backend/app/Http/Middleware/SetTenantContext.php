@@ -7,9 +7,8 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
-use Throwable;
 
 class SetTenantContext
 {
@@ -17,45 +16,85 @@ class SetTenantContext
         Request $request,
         Closure $next
     ): Response {
-        $tenantId = $request->attributes->get('tenant_id');
+
         $userId = Auth::id();
 
-        if (!$tenantId || !$userId) {
-            throw new UnauthorizedHttpException(
-                'Bearer',
-                'Validated tenant context is required.'
-            );
+        $tenantId = $request->attributes->get('tenant_id');
+
+        $membershipId = $request->attributes->get(
+            'tenant_membership_id'
+        );
+
+        if (
+            !$userId ||
+            !Str::isUuid((string) $userId) ||
+            !is_string($tenantId) ||
+            !Str::isUuid($tenantId) ||
+            !is_string($membershipId) ||
+            !Str::isUuid($membershipId)
+        ) {
+            abort(403, 'Invalid tenant context.');
         }
 
         $connection = DB::connection();
 
-        $connection->beginTransaction();
+        return $connection->transaction(
+            function () use (
+                $connection,
+                $request,
+                $next,
+                $userId,
+                $tenantId,
+                $membershipId
+            ) {
 
-        try {
-            // Set transaction-local user context.
-            $connection->select(
-                "SELECT set_config('app.user_id', ?, true)",
-                [(string) $userId]
-            );
+                // Set transaction-local security context.
+                $connection->select(
+                    "SELECT set_config('app.user_id', ?, true)",
+                    [(string) $userId]
+                );
 
-            // Set transaction-local tenant context.
-            $connection->select(
-                "SELECT set_config('app.tenant_id', ?, true)",
-                [(string) $tenantId]
-            );
+                $connection->select(
+                    "SELECT set_config('app.tenant_id', ?, true)",
+                    [$tenantId]
+                );
 
-            $response = $next($request);
+                // Revalidate membership inside the main transaction.
+                $membership = $connection
+                    ->table('tenant_user_memberships')
+                    ->select([
+                        'id',
+                        'tenant_id',
+                        'user_id',
+                        'role_code',
+                        'status',
+                        'expires_at',
+                    ])
+                    ->where('id', $membershipId)
+                    ->where('tenant_id', $tenantId)
+                    ->where('user_id', $userId)
+                    ->where('status', 'ACTIVE')
+                    ->where(function ($query) {
+                        $query
+                            ->whereNull('expires_at')
+                            ->orWhere('expires_at', '>', now());
+                    })
+                    ->first();
 
-            $connection->commit();
+                if (!$membership) {
+                    abort(403, 'Tenant membership is no longer valid.');
+                }
 
-            return $response;
+                // Refresh the role from the validated database record.
+                $request->attributes->set(
+                    'tenant_role',
+                    $membership->role_code
+                );
 
-        } catch (Throwable $exception) {
-            if ($connection->transactionLevel() > 0) {
-                $connection->rollBack();
+                // Keep the transaction and RLS context alive
+                // throughout normal request processing.
+                return $next($request);
             }
-
-            throw $exception;
-        }
+        );
     }
 }
