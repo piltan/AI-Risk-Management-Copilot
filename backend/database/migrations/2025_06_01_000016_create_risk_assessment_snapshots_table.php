@@ -59,26 +59,27 @@ return new class extends Migration
                 'uq_risk_snapshots_tenant_id'
             );
 
-            // One snapshot version per assessment.
             $table->unique(
                 ['tenant_id', 'assessment_id', 'snapshot_version'],
                 'uq_risk_snapshots_assessment_version'
             );
 
             // Foreign keys
+            // Prevent deleting a tenant while snapshots exist.
             $table->foreign('tenant_id', 'fk_risk_snapshots_tenant')
                 ->references('id')
                 ->on('tenants')
-                ->cascadeOnDelete();
+                ->restrictOnDelete();
 
             // Assessment and model version must match.
+            // Prevent deleting an assessment while snapshots exist.
             $table->foreign(
                 ['tenant_id', 'assessment_id', 'model_version_id'],
                 'fk_risk_snapshots_assessment_version'
             )->references(
                 ['tenant_id', 'id', 'model_version_id']
             )->on('risk_assessments')
-                ->cascadeOnDelete();
+                ->restrictOnDelete();
 
             // Execution must belong to the same assessment.
             $table->foreign(
@@ -89,12 +90,13 @@ return new class extends Migration
             )->on('risk_assessment_calculation_logs')
                 ->restrictOnDelete();
 
+            // Preserve the identity of the snapshot creator.
             $table->foreign(
                 'captured_by',
                 'fk_risk_snapshots_captured_by'
             )->references('id')
                 ->on('users')
-                ->nullOnDelete();
+                ->restrictOnDelete();
 
             // Indexes
             $table->index(
@@ -204,10 +206,44 @@ return new class extends Migration
                 content_hash ~ '^[0-9a-fA-F]{64}$'
             )
         ");
+
+        // Prevent UPDATE and DELETE of finalized snapshots.
+        DB::unprepared("
+            CREATE OR REPLACE FUNCTION
+                prevent_final_risk_snapshot_mutation()
+            RETURNS TRIGGER AS \$\$
+            BEGIN
+                IF OLD.status IN ('FINAL', 'SUPERSEDED') THEN
+                    RAISE EXCEPTION
+                        'Finalized risk assessment snapshots are immutable.'
+                        USING ERRCODE = '55000';
+                END IF;
+
+                RETURN CASE
+                    WHEN TG_OP = 'DELETE' THEN OLD
+                    ELSE NEW
+                END;
+            END;
+            \$\$ LANGUAGE plpgsql;
+        ");
+
+        DB::unprepared("
+            CREATE TRIGGER trg_risk_snapshot_immutability
+            BEFORE UPDATE OR DELETE
+            ON risk_assessment_snapshots
+            FOR EACH ROW
+            EXECUTE FUNCTION
+                prevent_final_risk_snapshot_mutation();
+        ");
     }
 
     public function down(): void
     {
         Schema::dropIfExists('risk_assessment_snapshots');
+
+        DB::unprepared("
+            DROP FUNCTION IF EXISTS
+                prevent_final_risk_snapshot_mutation();
+        ");
     }
 };
