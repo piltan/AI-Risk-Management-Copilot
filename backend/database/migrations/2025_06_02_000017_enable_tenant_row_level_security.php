@@ -15,29 +15,53 @@ return new class extends Migration
             tenant_context TEXT;
             user_context TEXT;
         BEGIN
-            tenant_context :=
-                'NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid';
-
-            user_context :=
-                'NULLIF(current_setting(''app.user_id'', true), '''')::uuid';
 
             /*
-             * 1. Enable RLS on all tables containing tenant_id.
-             *    tenant_user_memberships is handled separately.
+             * Context expressions.
+             *
+             * tenant_id is UUID.
+             * user_id may be UUID or numeric.
              */
+
+            tenant_context :=
+                'NULLIF(
+                    current_setting(''app.tenant_id'', true),
+                    ''''
+                )::uuid';
+
+            user_context :=
+                'NULLIF(
+                    current_setting(''app.user_id'', true),
+                    ''''
+                )';
+
+
+            /*
+             * 1. Enable RLS on all tenant-scoped tables.
+             *
+             * tenant_user_memberships is excluded because
+             * it requires a special bootstrap policy.
+             */
+
             FOR table_record IN
+
                 SELECT DISTINCT
                     c.table_schema,
                     c.table_name
+
                 FROM information_schema.columns c
+
                 JOIN information_schema.tables t
                   ON t.table_schema = c.table_schema
                  AND t.table_name = c.table_name
+
                 WHERE c.column_name = 'tenant_id'
                   AND c.table_schema = current_schema()
                   AND t.table_type = 'BASE TABLE'
                   AND c.table_name <> 'tenant_user_memberships'
+
             LOOP
+
                 EXECUTE format(
                     'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
                     table_record.table_schema,
@@ -51,7 +75,8 @@ return new class extends Migration
                 );
 
                 EXECUTE format(
-                    'DROP POLICY IF EXISTS tenant_isolation_policy ON %I.%I',
+                    'DROP POLICY IF EXISTS tenant_isolation_policy
+                     ON %I.%I',
                     table_record.table_schema,
                     table_record.table_name
                 );
@@ -67,23 +92,37 @@ return new class extends Migration
                     tenant_context,
                     tenant_context
                 );
+
             END LOOP;
+
 
             /*
              * 2. Special RLS policy for tenant_user_memberships.
              *
              * Users can only SELECT their own memberships.
-             * Before tenant selection, app.tenant_id may be NULL.
-             * After tenant selection, access is limited to that tenant.
              *
-             * No INSERT / UPDATE / DELETE policy is created here.
+             * Before tenant selection:
+             * app.tenant_id is NULL or empty.
+             *
+             * After tenant selection:
+             * access is limited to the active tenant.
+             *
+             * No INSERT, UPDATE or DELETE policy is created.
              */
+
             IF to_regclass(
-                format('%I.%I', current_schema(), 'tenant_user_memberships')
+                format(
+                    '%I.%I',
+                    current_schema(),
+                    'tenant_user_memberships'
+                )
             ) IS NULL THEN
+
                 RAISE EXCEPTION
                     'tenant_user_memberships table must exist before RLS migration';
+
             END IF;
+
 
             EXECUTE format(
                 'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
@@ -98,7 +137,8 @@ return new class extends Migration
             );
 
             EXECUTE format(
-                'DROP POLICY IF EXISTS membership_self_select_policy ON %I.%I',
+                'DROP POLICY IF EXISTS membership_self_select_policy
+                 ON %I.%I',
                 current_schema(),
                 'tenant_user_memberships'
             );
@@ -108,7 +148,7 @@ return new class extends Migration
                  ON %I.%I
                  FOR SELECT
                  USING (
-                     user_id = %s
+                     user_id::text = %s
                      AND (
                          NULLIF(
                              current_setting(''app.tenant_id'', true),
@@ -123,17 +163,29 @@ return new class extends Migration
                 tenant_context
             );
 
+
             /*
              * 3. Special RLS policy for tenants.
              *
-             * A user can access only the currently selected tenant.
+             * Users can access only the selected tenant.
+             *
+             * Tenant provisioning and administrative
+             * operations require a separate privileged workflow.
              */
+
             IF to_regclass(
-                format('%I.%I', current_schema(), 'tenants')
+                format(
+                    '%I.%I',
+                    current_schema(),
+                    'tenants'
+                )
             ) IS NULL THEN
+
                 RAISE EXCEPTION
                     'tenants table does not exist';
+
             END IF;
+
 
             EXECUTE format(
                 'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
@@ -148,7 +200,8 @@ return new class extends Migration
             );
 
             EXECUTE format(
-                'DROP POLICY IF EXISTS tenant_self_access_policy ON %I.%I',
+                'DROP POLICY IF EXISTS tenant_self_access_policy
+                 ON %I.%I',
                 current_schema(),
                 'tenants'
             );
@@ -164,10 +217,12 @@ return new class extends Migration
                 tenant_context,
                 tenant_context
             );
+
         END
         $$;
         SQL);
     }
+
 
     public function down(): void
     {
@@ -176,23 +231,32 @@ return new class extends Migration
         DECLARE
             table_record RECORD;
         BEGIN
+
             /*
-             * 1. Remove RLS from tenant_id tables.
+             * 1. Remove RLS from tenant-scoped tables.
              */
+
             FOR table_record IN
+
                 SELECT DISTINCT
                     c.table_schema,
                     c.table_name
+
                 FROM information_schema.columns c
+
                 JOIN information_schema.tables t
                   ON t.table_schema = c.table_schema
                  AND t.table_name = c.table_name
+
                 WHERE c.column_name = 'tenant_id'
                   AND c.table_schema = current_schema()
                   AND t.table_type = 'BASE TABLE'
+
             LOOP
+
                 EXECUTE format(
-                    'DROP POLICY IF EXISTS tenant_isolation_policy ON %I.%I',
+                    'DROP POLICY IF EXISTS tenant_isolation_policy
+                     ON %I.%I',
                     table_record.table_schema,
                     table_record.table_name
                 );
@@ -208,13 +272,20 @@ return new class extends Migration
                     table_record.table_schema,
                     table_record.table_name
                 );
+
             END LOOP;
 
+
             /*
-             * 2. Remove special membership policy.
+             * 2. Remove membership RLS policy.
              */
+
             IF to_regclass(
-                format('%I.%I', current_schema(), 'tenant_user_memberships')
+                format(
+                    '%I.%I',
+                    current_schema(),
+                    'tenant_user_memberships'
+                )
             ) IS NOT NULL THEN
 
                 EXECUTE format(
@@ -235,13 +306,20 @@ return new class extends Migration
                     current_schema(),
                     'tenant_user_memberships'
                 );
+
             END IF;
 
+
             /*
-             * 3. Remove special tenants policy.
+             * 3. Remove tenants RLS policy.
              */
+
             IF to_regclass(
-                format('%I.%I', current_schema(), 'tenants')
+                format(
+                    '%I.%I',
+                    current_schema(),
+                    'tenants'
+                )
             ) IS NOT NULL THEN
 
                 EXECUTE format(
@@ -262,7 +340,9 @@ return new class extends Migration
                     current_schema(),
                     'tenants'
                 );
+
             END IF;
+
         END
         $$;
         SQL);
