@@ -7,10 +7,8 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
-use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
-use Throwable;
 
 class ResolveTenant
 {
@@ -18,81 +16,97 @@ class ResolveTenant
         Request $request,
         Closure $next
     ): Response {
+
         $userId = Auth::id();
 
-        if (!$userId) {
-            throw new UnauthorizedHttpException(
-                'Bearer',
-                'Authentication is required.'
-            );
+        if (!$userId || !Str::isUuid((string) $userId)) {
+            abort(401, 'Unauthenticated or invalid user identity.');
         }
 
-        // Tenant identifier is untrusted until membership is validated.
-        $tenantId = $request->route('tenant_id')
-            ?? $request->header('X-Tenant-ID');
+        $routeTenantId = $request->route('tenant_id');
+        $headerTenantId = $request->header('X-Tenant-ID');
 
-        if (!$tenantId) {
-            throw new AccessDeniedHttpException(
-                'Tenant identifier is required.'
-            );
+        if (
+            $routeTenantId !== null &&
+            $headerTenantId !== null &&
+            !hash_equals(
+                strtolower((string) $routeTenantId),
+                strtolower((string) $headerTenantId)
+            )
+        ) {
+            abort(400, 'Conflicting tenant identifiers.');
         }
+
+        $tenantId = $routeTenantId ?? $headerTenantId;
+
+        if (
+            !is_string($tenantId) ||
+            !Str::isUuid($tenantId)
+        ) {
+            abort(400, 'Invalid or missing tenant identifier.');
+        }
+
+        $tenantId = strtolower($tenantId);
 
         $connection = DB::connection();
 
-        $connection->beginTransaction();
+        $membership = $connection->transaction(
+            function () use (
+                $connection,
+                $userId,
+                $tenantId
+            ) {
 
-        try {
-            // Bootstrap context: identify the authenticated user.
-            $connection->select(
-                "SELECT set_config('app.user_id', ?, true)",
-                [(string) $userId]
-            );
-
-            // Membership visibility is controlled by a dedicated
-            // user-scoped RLS policy on tenant_user_memberships.
-            $membership = $connection
-                ->table('tenant_user_memberships')
-                ->where('tenant_id', $tenantId)
-                ->where('user_id', $userId)
-                ->where('status', 'ACTIVE')
-                ->where(function ($query) {
-                    $query->whereNull('expires_at')
-                        ->orWhere('expires_at', '>', now());
-                })
-                ->first();
-
-            if (!$membership) {
-                throw new AccessDeniedHttpException(
-                    'You do not have an active membership in this tenant.'
+                // Initialize transaction-local user context.
+                $connection->select(
+                    "SELECT set_config('app.user_id', ?, true)",
+                    [(string) $userId]
                 );
+
+                // RLS allows the user to read only their own
+                // membership records during tenant resolution.
+                return $connection
+                    ->table('tenant_user_memberships')
+                    ->select([
+                        'id',
+                        'tenant_id',
+                        'user_id',
+                        'role_code',
+                        'status',
+                        'expires_at',
+                    ])
+                    ->where('tenant_id', $tenantId)
+                    ->where('user_id', $userId)
+                    ->where('status', 'ACTIVE')
+                    ->where(function ($query) {
+                        $query
+                            ->whereNull('expires_at')
+                            ->orWhere('expires_at', '>', now());
+                    })
+                    ->first();
             }
+        );
 
-            $connection->commit();
-
-            // Store only the validated tenant context.
-            $request->attributes->set(
-                'tenant_id',
-                $membership->tenant_id
-            );
-
-            $request->attributes->set(
-                'tenant_membership_id',
-                $membership->id
-            );
-
-            $request->attributes->set(
-                'tenant_role',
-                $membership->role_code
-            );
-
-            return $next($request);
-
-        } catch (Throwable $exception) {
-            if ($connection->transactionLevel() > 0) {
-                $connection->rollBack();
-            }
-
-            throw $exception;
+        if (!$membership) {
+            abort(403, 'Active tenant membership required.');
         }
+
+        // Store validated tenant information in request attributes.
+        $request->attributes->set(
+            'tenant_id',
+            (string) $membership->tenant_id
+        );
+
+        $request->attributes->set(
+            'tenant_membership_id',
+            (string) $membership->id
+        );
+
+        $request->attributes->set(
+            'tenant_role',
+            $membership->role_code
+        );
+
+        return $next($request);
     }
 }
