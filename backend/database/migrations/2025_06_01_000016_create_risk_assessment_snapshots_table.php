@@ -64,15 +64,15 @@ return new class extends Migration
                 'uq_risk_snapshots_assessment_version'
             );
 
-            // Foreign keys
-            // Prevent deleting a tenant while snapshots exist.
-            $table->foreign('tenant_id', 'fk_risk_snapshots_tenant')
-                ->references('id')
+            // Tenant relationship
+            $table->foreign(
+                'tenant_id',
+                'fk_risk_snapshots_tenant'
+            )->references('id')
                 ->on('tenants')
                 ->restrictOnDelete();
 
-            // Assessment and model version must match.
-            // Prevent deleting an assessment while snapshots exist.
+            // Assessment and model version relationship
             $table->foreign(
                 ['tenant_id', 'assessment_id', 'model_version_id'],
                 'fk_risk_snapshots_assessment_version'
@@ -81,7 +81,7 @@ return new class extends Migration
             )->on('risk_assessments')
                 ->restrictOnDelete();
 
-            // Execution must belong to the same assessment.
+            // Calculation execution relationship
             $table->foreign(
                 ['tenant_id', 'execution_id', 'assessment_id'],
                 'fk_risk_snapshots_execution'
@@ -90,7 +90,7 @@ return new class extends Migration
             )->on('risk_assessment_calculation_logs')
                 ->restrictOnDelete();
 
-            // Preserve the identity of the snapshot creator.
+            // Snapshot creator relationship
             $table->foreign(
                 'captured_by',
                 'fk_risk_snapshots_captured_by'
@@ -207,33 +207,133 @@ return new class extends Migration
             )
         ");
 
-        // Prevent UPDATE and DELETE of finalized snapshots.
-        DB::unprepared("
-            CREATE OR REPLACE FUNCTION
-                prevent_final_risk_snapshot_mutation()
-            RETURNS TRIGGER AS \$\$
-            BEGIN
-                IF OLD.status IN ('FINAL', 'SUPERSEDED') THEN
+        /*
+         * Snapshot row immutability.
+         *
+         * DRAFT:
+         * - UPDATE allowed.
+         * - DELETE allowed.
+         * - Can transition to FINAL.
+         *
+         * FINAL:
+         * - Content cannot be changed.
+         * - Can transition to SUPERSEDED only.
+         * - DELETE forbidden.
+         *
+         * SUPERSEDED:
+         * - UPDATE forbidden.
+         * - DELETE forbidden.
+         */
+
+        DB::unprepared(<<<'SQL'
+        CREATE OR REPLACE FUNCTION
+            prevent_final_risk_snapshot_mutation()
+        RETURNS TRIGGER AS $$
+        BEGIN
+
+            IF TG_OP = 'INSERT' THEN
+
+                IF NEW.status <> 'DRAFT' THEN
                     RAISE EXCEPTION
-                        'Finalized risk assessment snapshots are immutable.'
+                        'New snapshots must be created in DRAFT status.'
                         USING ERRCODE = '55000';
                 END IF;
 
-                RETURN CASE
-                    WHEN TG_OP = 'DELETE' THEN OLD
-                    ELSE NEW
-                END;
-            END;
-            \$\$ LANGUAGE plpgsql;
-        ");
+                RETURN NEW;
+            END IF;
+
+            IF TG_OP = 'DELETE' THEN
+
+                IF OLD.status IN ('FINAL', 'SUPERSEDED') THEN
+                    RAISE EXCEPTION
+                        'Finalized risk assessment snapshots cannot be deleted.'
+                        USING ERRCODE = '55000';
+                END IF;
+
+                RETURN OLD;
+            END IF;
+
+            IF TG_OP = 'UPDATE' THEN
+
+                IF OLD.status = 'SUPERSEDED' THEN
+                    RAISE EXCEPTION
+                        'Superseded snapshots are immutable.'
+                        USING ERRCODE = '55000';
+                END IF;
+
+                IF OLD.status = 'FINAL' THEN
+
+                    IF NEW.status <> 'SUPERSEDED' THEN
+                        RAISE EXCEPTION
+                            'Final snapshots can only transition to SUPERSEDED.'
+                            USING ERRCODE = '55000';
+                    END IF;
+
+                    IF (
+                        to_jsonb(NEW) - ARRAY['status', 'updated_at']
+                    ) IS DISTINCT FROM (
+                        to_jsonb(OLD) - ARRAY['status', 'updated_at']
+                    ) THEN
+                        RAISE EXCEPTION
+                            'Snapshot content cannot be modified after finalization.'
+                            USING ERRCODE = '55000';
+                    END IF;
+
+                    RETURN NEW;
+                END IF;
+
+                IF OLD.status = 'DRAFT'
+                   AND NEW.status NOT IN ('DRAFT', 'FINAL') THEN
+
+                    RAISE EXCEPTION
+                        'Invalid snapshot status transition.'
+                        USING ERRCODE = '55000';
+
+                END IF;
+
+                RETURN NEW;
+            END IF;
+
+            RETURN NULL;
+
+        END;
+        $$ LANGUAGE plpgsql;
+        SQL);
 
         DB::unprepared("
             CREATE TRIGGER trg_risk_snapshot_immutability
-            BEFORE UPDATE OR DELETE
+            BEFORE INSERT OR UPDATE OR DELETE
             ON risk_assessment_snapshots
             FOR EACH ROW
             EXECUTE FUNCTION
                 prevent_final_risk_snapshot_mutation();
+        ");
+
+        /*
+         * Prevent TRUNCATE from bypassing row-level triggers.
+         */
+
+        DB::unprepared(<<<'SQL'
+        CREATE OR REPLACE FUNCTION
+            prevent_risk_snapshot_truncate()
+        RETURNS TRIGGER AS $$
+        BEGIN
+
+            RAISE EXCEPTION
+                'TRUNCATE is forbidden on risk assessment snapshots.'
+                USING ERRCODE = '55000';
+
+        END;
+        $$ LANGUAGE plpgsql;
+        SQL);
+
+        DB::unprepared("
+            CREATE TRIGGER trg_risk_snapshot_no_truncate
+            BEFORE TRUNCATE
+            ON risk_assessment_snapshots
+            FOR EACH STATEMENT
+            EXECUTE FUNCTION
+                prevent_risk_snapshot_truncate();
         ");
     }
 
@@ -244,6 +344,11 @@ return new class extends Migration
         DB::unprepared("
             DROP FUNCTION IF EXISTS
                 prevent_final_risk_snapshot_mutation();
+        ");
+
+        DB::unprepared("
+            DROP FUNCTION IF EXISTS
+                prevent_risk_snapshot_truncate();
         ");
     }
 };
