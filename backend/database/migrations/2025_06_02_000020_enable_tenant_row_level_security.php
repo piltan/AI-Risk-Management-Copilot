@@ -12,9 +12,12 @@ return new class extends Migration
         DO $$
         DECLARE
             table_record RECORD;
+            current_schema_name TEXT;
+            state_table_name CONSTANT TEXT :=
+                'aprm_rls_migration_state';
+
             tenant_context TEXT;
             user_context TEXT;
-            current_schema_name TEXT;
         BEGIN
 
             current_schema_name := current_schema();
@@ -27,8 +30,8 @@ return new class extends Migration
             /*
              * Context expressions.
              *
-             * These values must be established by Laravel
-             * middleware using transaction-local settings.
+             * Laravel middleware must establish these values
+             * transaction-locally on the same DB connection.
              */
 
             tenant_context :=
@@ -58,7 +61,11 @@ return new class extends Migration
             END IF;
 
             IF to_regclass(
-                format('%I.%I', current_schema_name, 'tenant_user_memberships')
+                format(
+                    '%I.%I',
+                    current_schema_name,
+                    'tenant_user_memberships'
+                )
             ) IS NULL THEN
 
                 RAISE EXCEPTION
@@ -92,111 +99,134 @@ return new class extends Migration
 
 
             /*
-             * 3. Preserve the original RLS state.
+             * 3. Create migration state table.
              *
-             * This table stores only migration metadata.
-             * It contains no tenant business data.
+             * Deliberately do not use IF NOT EXISTS.
+             *
+             * An existing state table may contain information
+             * from a previous or incomplete migration.
+             * Stop instead of overwriting that information.
              */
 
-            CREATE TABLE IF NOT EXISTS
-                aprm_rls_migration_state
-            (
-                table_schema TEXT NOT NULL,
-                table_name TEXT NOT NULL,
-                rls_enabled BOOLEAN NOT NULL,
-                rls_forced BOOLEAN NOT NULL,
+            IF to_regclass(
+                format(
+                    '%I.%I',
+                    current_schema_name,
+                    state_table_name
+                )
+            ) IS NOT NULL THEN
 
-                PRIMARY KEY (table_schema, table_name)
+                RAISE EXCEPTION
+                    'RLS migration state table already exists. Inspect it before proceeding.';
+
+            END IF;
+
+            EXECUTE format(
+                'CREATE TABLE %I.%I
+                (
+                    table_schema TEXT NOT NULL,
+                    table_name TEXT NOT NULL,
+                    rls_enabled BOOLEAN NOT NULL,
+                    rls_forced BOOLEAN NOT NULL,
+                    PRIMARY KEY (table_schema, table_name)
+                )',
+                current_schema_name,
+                state_table_name
             );
 
-            REVOKE ALL ON TABLE
-                aprm_rls_migration_state
-                FROM PUBLIC;
-
-            TRUNCATE TABLE aprm_rls_migration_state;
+            EXECUTE format(
+                'REVOKE ALL ON TABLE %I.%I FROM PUBLIC',
+                current_schema_name,
+                state_table_name
+            );
 
 
             /*
-             * 4. Capture initial RLS state.
+             * 4. Capture original RLS state.
              *
              * Include:
              * - All tenant-scoped tables.
              * - tenants.
              * - tenant_user_memberships.
+             *
+             * Include ordinary and partitioned tables.
              */
 
-            INSERT INTO aprm_rls_migration_state
-            (
-                table_schema,
-                table_name,
-                rls_enabled,
-                rls_forced
-            )
-            SELECT
-                n.nspname,
-                c.relname,
-                c.relrowsecurity,
-                c.relforcerowsecurity
-
-            FROM pg_class c
-
-            JOIN pg_namespace n
-              ON n.oid = c.relnamespace
-
-            WHERE n.nspname = current_schema_name
-              AND c.relkind IN ('r', 'p')
-              AND (
-                    c.relname IN (
-                        'tenants',
-                        'tenant_user_memberships'
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM information_schema.columns ic
-                        WHERE ic.table_schema = n.nspname
-                          AND ic.table_name = c.relname
-                          AND ic.column_name = 'tenant_id'
-                    )
-              );
+            EXECUTE format(
+                'INSERT INTO %I.%I
+                (
+                    table_schema,
+                    table_name,
+                    rls_enabled,
+                    rls_forced
+                )
+                SELECT
+                    n.nspname,
+                    c.relname,
+                    c.relrowsecurity,
+                    c.relforcerowsecurity
+                FROM pg_class c
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = %L
+                  AND c.relkind IN (''r'', ''p'')
+                  AND (
+                        c.relname IN (
+                            ''tenants'',
+                            ''tenant_user_memberships''
+                        )
+                        OR EXISTS (
+                            SELECT 1
+                            FROM pg_attribute a
+                            WHERE a.attrelid = c.oid
+                              AND a.attname = ''tenant_id''
+                              AND a.attnum > 0
+                              AND NOT a.attisdropped
+                        )
+                  )',
+                current_schema_name,
+                current_schema_name
+            );
 
 
             /*
-             * 5. Enable tenant isolation.
+             * 5. Enable RLS on tenant-scoped tables.
              *
-             * Each tenant-scoped table receives:
-             *
-             * - A permissive policy allowing matching tenant.
-             * - A restrictive policy enforcing tenant isolation.
+             * Each table receives:
+             * - A permissive tenant policy.
+             * - A restrictive tenant policy.
              *
              * The restrictive policy prevents another
              * permissive policy from bypassing tenant isolation.
-             *
-             * Memberships and tenants have dedicated policies.
              */
 
             FOR table_record IN
 
                 SELECT
-                    c.table_schema,
-                    c.table_name
+                    n.nspname AS table_schema,
+                    c.relname AS table_name
 
-                FROM information_schema.columns c
+                FROM pg_class c
 
-                JOIN information_schema.tables t
-                  ON t.table_schema = c.table_schema
-                 AND t.table_name = c.table_name
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
 
-                WHERE c.column_name = 'tenant_id'
-                  AND c.table_schema = current_schema_name
-                  AND t.table_type = 'BASE TABLE'
-                  AND c.table_name NOT IN (
+                WHERE n.nspname = current_schema_name
+                  AND c.relkind IN ('r', 'p')
+                  AND c.relname NOT IN (
                       'tenant_user_memberships',
                       'tenants'
                   )
+                  AND EXISTS (
+                      SELECT 1
+                      FROM pg_attribute a
+                      WHERE a.attrelid = c.oid
+                        AND a.attname = 'tenant_id'
+                        AND a.attnum > 0
+                        AND NOT a.attisdropped
+                  )
 
-                GROUP BY
-                    c.table_schema,
-                    c.table_name
+                ORDER BY c.relname
 
             LOOP
 
@@ -252,9 +282,6 @@ return new class extends Migration
 
                 /*
                  * Restrictive tenant policy.
-                 *
-                 * This policy is combined with other applicable
-                 * policies using logical AND.
                  */
 
                 EXECUTE format(
@@ -276,17 +303,16 @@ return new class extends Migration
             /*
              * 6. Special RLS policies for memberships.
              *
-             * Users can SELECT only their own memberships.
+             * SELECT:
+             * - A user can see only their own memberships.
+             * - If tenant context exists, only that tenant.
              *
-             * If tenant context is NULL:
-             * They can see their memberships across tenants.
+             * INSERT / UPDATE / DELETE:
+             * - Denied through ordinary application access.
              *
-             * If tenant context is set:
-             * They can see their membership in that tenant only.
-             *
-             * INSERT, UPDATE and DELETE are explicitly denied.
+             * Membership management must use a separately
+             * authorized administrative workflow.
              */
-
 
             EXECUTE format(
                 'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
@@ -338,7 +364,7 @@ return new class extends Migration
 
 
             /*
-             * SELECT permission for own memberships.
+             * SELECT policy: own memberships only.
              */
 
             EXECUTE format(
@@ -381,10 +407,7 @@ return new class extends Migration
 
 
             /*
-             * Explicitly deny membership writes.
-             *
-             * Restrictive policies prevent other permissive
-             * policies from granting these operations.
+             * Restrict membership INSERT.
              */
 
             EXECUTE format(
@@ -397,6 +420,11 @@ return new class extends Migration
                 'tenant_user_memberships'
             );
 
+
+            /*
+             * Restrict membership UPDATE.
+             */
+
             EXECUTE format(
                 'CREATE POLICY aprm_membership_update_deny
                  ON %I.%I
@@ -407,6 +435,11 @@ return new class extends Migration
                 current_schema_name,
                 'tenant_user_memberships'
             );
+
+
+            /*
+             * Restrict membership DELETE.
+             */
 
             EXECUTE format(
                 'CREATE POLICY aprm_membership_delete_deny
@@ -422,10 +455,13 @@ return new class extends Migration
             /*
              * 7. Special RLS policies for tenants.
              *
-             * Ordinary application access is SELECT-only.
-             * Only the selected tenant can be read.
+             * Ordinary application access:
+             * - SELECT only.
+             * - Current tenant only.
+             *
+             * Tenant creation and management must use
+             * a separately authorized administrative workflow.
              */
-
 
             EXECUTE format(
                 'ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
@@ -477,7 +513,7 @@ return new class extends Migration
 
 
             /*
-             * SELECT only for the current tenant.
+             * SELECT policy: current tenant only.
              */
 
             EXECUTE format(
@@ -504,8 +540,7 @@ return new class extends Migration
 
 
             /*
-             * Explicitly deny tenant creation and modification
-             * through the ordinary application role.
+             * Restrict tenant INSERT.
              */
 
             EXECUTE format(
@@ -518,6 +553,11 @@ return new class extends Migration
                 'tenants'
             );
 
+
+            /*
+             * Restrict tenant UPDATE.
+             */
+
             EXECUTE format(
                 'CREATE POLICY aprm_tenant_update_deny
                  ON %I.%I
@@ -528,6 +568,11 @@ return new class extends Migration
                 current_schema_name,
                 'tenants'
             );
+
+
+            /*
+             * Restrict tenant DELETE.
+             */
 
             EXECUTE format(
                 'CREATE POLICY aprm_tenant_delete_deny
@@ -552,43 +597,78 @@ return new class extends Migration
         DECLARE
             table_record RECORD;
             current_schema_name TEXT;
+            state_table_name CONSTANT TEXT :=
+                'aprm_rls_migration_state';
         BEGIN
 
             current_schema_name := current_schema();
 
+            IF current_schema_name IS NULL THEN
+                RAISE EXCEPTION
+                    'Unable to determine current database schema';
+            END IF;
+
 
             /*
-             * 1. Remove policies owned by this migration.
-             *
-             * Do not remove policies created by other migrations.
+             * Do not attempt rollback if the state table
+             * is missing. The original RLS state is unknown.
              */
 
+            IF to_regclass(
+                format(
+                    '%I.%I',
+                    current_schema_name,
+                    state_table_name
+                )
+            ) IS NULL THEN
+
+                RAISE EXCEPTION
+                    'RLS migration state table is missing; safe rollback is not possible';
+
+            END IF;
+
+
+            /*
+             * 1. Remove policies owned by this migration
+             * from tenant-scoped tables.
+             */
 
             FOR table_record IN
 
-                SELECT
-                    table_schema,
-                    table_name
-
-                FROM aprm_rls_migration_state
-
-                WHERE table_schema = current_schema_name
+                EXECUTE format(
+                    'SELECT table_schema, table_name
+                     FROM %I.%I
+                     WHERE table_schema = $1',
+                    current_schema_name,
+                    state_table_name
+                )
+                USING current_schema_name
 
             LOOP
 
-                EXECUTE format(
-                    'DROP POLICY IF EXISTS aprm_tenant_scope_allow
-                     ON %I.%I',
-                    table_record.table_schema,
-                    table_record.table_name
-                );
+                IF to_regclass(
+                    format(
+                        '%I.%I',
+                        table_record.table_schema,
+                        table_record.table_name
+                    )
+                ) IS NOT NULL THEN
 
-                EXECUTE format(
-                    'DROP POLICY IF EXISTS aprm_tenant_scope_enforce
-                     ON %I.%I',
-                    table_record.table_schema,
-                    table_record.table_name
-                );
+                    EXECUTE format(
+                        'DROP POLICY IF EXISTS aprm_tenant_scope_allow
+                         ON %I.%I',
+                        table_record.table_schema,
+                        table_record.table_name
+                    );
+
+                    EXECUTE format(
+                        'DROP POLICY IF EXISTS aprm_tenant_scope_enforce
+                         ON %I.%I',
+                        table_record.table_schema,
+                        table_record.table_name
+                    );
+
+                END IF;
 
             END LOOP;
 
@@ -690,23 +770,23 @@ return new class extends Migration
 
 
             /*
-             * 4. Restore the original RLS state.
-             *
-             * This avoids disabling RLS on tables that
-             * already had RLS enabled before this migration.
+             * 4. Restore original RLS state.
              */
 
             FOR table_record IN
 
-                SELECT
-                    table_schema,
-                    table_name,
-                    rls_enabled,
-                    rls_forced
-
-                FROM aprm_rls_migration_state
-
-                WHERE table_schema = current_schema_name
+                EXECUTE format(
+                    'SELECT
+                        table_schema,
+                        table_name,
+                        rls_enabled,
+                        rls_forced
+                     FROM %I.%I
+                     WHERE table_schema = $1',
+                    current_schema_name,
+                    state_table_name
+                )
+                USING current_schema_name
 
             LOOP
 
@@ -761,10 +841,14 @@ return new class extends Migration
 
 
             /*
-             * 5. Remove migration state metadata.
+             * 5. Remove migration state table.
              */
 
-            DROP TABLE IF EXISTS aprm_rls_migration_state;
+            EXECUTE format(
+                'DROP TABLE %I.%I',
+                current_schema_name,
+                state_table_name
+            );
 
         END
         $$;
