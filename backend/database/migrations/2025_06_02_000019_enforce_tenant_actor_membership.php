@@ -10,14 +10,7 @@ return new class extends Migration
 
     private const VALIDATOR_ROLE = 'aprm_rls_validator';
 
-    /**
-     * Actor columns that must belong to an active member
-     * of the same tenant.
-     *
-     * delete_action preserves the behavior of the original
-     * user foreign key.
-     */
-    private function actorMappings(): array
+    private function mappings(): array
     {
         return [
             [
@@ -26,7 +19,7 @@ return new class extends Migration
                 'old_fk' => 'risks_owner_user_id_foreign',
                 'new_fk' => 'fk_risks_owner_membership',
                 'trigger' => 'trg_risks_owner_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risks',
@@ -34,7 +27,7 @@ return new class extends Migration
                 'old_fk' => 'risks_created_by_foreign',
                 'new_fk' => 'fk_risks_creator_membership',
                 'trigger' => 'trg_risks_creator_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'assessment_models',
@@ -42,7 +35,7 @@ return new class extends Migration
                 'old_fk' => 'assessment_models_created_by_foreign',
                 'new_fk' => 'fk_models_creator_membership',
                 'trigger' => 'trg_models_creator_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'assessment_model_versions',
@@ -50,7 +43,7 @@ return new class extends Migration
                 'old_fk' => 'assessment_model_versions_created_by_foreign',
                 'new_fk' => 'fk_model_versions_creator_membership',
                 'trigger' => 'trg_model_versions_creator_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'assessment_formula_definitions',
@@ -58,7 +51,7 @@ return new class extends Migration
                 'old_fk' => 'fk_assessment_formulas_creator',
                 'new_fk' => 'fk_formulas_creator_membership',
                 'trigger' => 'trg_formulas_creator_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessments',
@@ -66,7 +59,7 @@ return new class extends Migration
                 'old_fk' => 'risk_assessments_assessed_by_foreign',
                 'new_fk' => 'fk_assessments_assessor_membership',
                 'trigger' => 'trg_assessments_assessor_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessments',
@@ -74,7 +67,7 @@ return new class extends Migration
                 'old_fk' => 'risk_assessments_created_by_foreign',
                 'new_fk' => 'fk_assessments_creator_membership',
                 'trigger' => 'trg_assessments_creator_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessment_values',
@@ -82,7 +75,7 @@ return new class extends Migration
                 'old_fk' => 'risk_assessment_values_entered_by_foreign',
                 'new_fk' => 'fk_values_enterer_membership',
                 'trigger' => 'trg_values_enterer_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_quantitative_inputs',
@@ -90,7 +83,7 @@ return new class extends Migration
                 'old_fk' => 'risk_quantitative_inputs_entered_by_foreign',
                 'new_fk' => 'fk_quant_inputs_enterer_membership',
                 'trigger' => 'trg_quant_inputs_enterer_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessment_calculation_logs',
@@ -98,7 +91,7 @@ return new class extends Migration
                 'old_fk' => 'fk_risk_calc_logs_executor',
                 'new_fk' => 'fk_calc_logs_executor_membership',
                 'trigger' => 'trg_calc_logs_executor_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessment_reviews',
@@ -106,7 +99,7 @@ return new class extends Migration
                 'old_fk' => 'risk_assessment_reviews_reviewed_by_foreign',
                 'new_fk' => 'fk_reviews_reviewer_membership',
                 'trigger' => 'trg_reviews_reviewer_membership',
-                'delete_action' => 'SET NULL',
+                'delete' => 'SET NULL',
             ],
             [
                 'table' => 'risk_assessment_approvals',
@@ -114,7 +107,7 @@ return new class extends Migration
                 'old_fk' => 'fk_risk_approvals_approver',
                 'new_fk' => 'fk_approvals_approver_membership',
                 'trigger' => 'trg_approvals_approver_membership',
-                'delete_action' => 'RESTRICT',
+                'delete' => 'RESTRICT',
             ],
             [
                 'table' => 'risk_assessment_snapshots',
@@ -122,7 +115,7 @@ return new class extends Migration
                 'old_fk' => 'fk_risk_snapshots_captured_by',
                 'new_fk' => 'fk_snapshots_capturer_membership',
                 'trigger' => 'trg_snapshots_capturer_membership',
-                'delete_action' => 'RESTRICT',
+                'delete' => 'RESTRICT',
             ],
             [
                 'table' => 'risk_assessment_ai_suggestions',
@@ -130,76 +123,65 @@ return new class extends Migration
                 'old_fk' => 'fk_risk_ai_suggestions_reviewer',
                 'new_fk' => 'fk_ai_suggestions_reviewer_membership',
                 'trigger' => 'trg_ai_suggestions_reviewer_membership',
-                'delete_action' => 'RESTRICT',
+                'delete' => 'RESTRICT',
+            ],
+            [
+                'table' => 'tenant_user_memberships',
+                'column' => 'invited_by',
+                'old_fk' => 'fk_tenant_memberships_inviter',
+                'new_fk' => 'fk_tenant_memberships_inviter_membership',
+                'trigger' => 'trg_tenant_memberships_inviter_membership',
+                'delete' => 'SET NULL',
             ],
         ];
     }
 
     /**
-     * The inviter must also be an active member
-     * of the same tenant.
-     */
-    private function inviterMapping(): array
-    {
-        return [
-            'table' => 'tenant_user_memberships',
-            'column' => 'invited_by',
-            'old_fk' => 'fk_tenant_memberships_inviter',
-            'new_fk' => 'fk_tenant_memberships_inviter_membership',
-            'trigger' => 'trg_tenant_memberships_inviter_membership',
-            'delete_action' => 'SET NULL',
-        ];
-    }
-
-    /**
-     * Validate PostgreSQL, schema, role and privileges
-     * before changing any constraints.
+     * Validate the database environment.
      */
     private function validatePrerequisites(): void
     {
         $result = DB::selectOne(<<<'SQL'
             SELECT
                 current_schema() AS schema_name,
-                current_setting('server_version_num')::integer
-                    AS server_version_num,
+
+                current_setting(
+                    'server_version_num'
+                )::integer AS server_version_num,
+
+                (
+                    SELECT rolsuper
+                    FROM pg_roles
+                    WHERE rolname = current_user
+                ) AS migration_user_is_superuser,
+
                 EXISTS (
                     SELECT 1
                     FROM pg_roles
                     WHERE rolname = 'aprm_rls_validator'
-                      AND rolbypassrls = TRUE
                       AND rolcanlogin = FALSE
+                      AND rolsuper = FALSE
+                      AND rolbypassrls = TRUE
                 ) AS validator_role_valid,
-                pg_has_role(
-                    current_user,
-                    'aprm_rls_validator',
-                    'MEMBER'
-                ) AS migration_user_is_member,
-                has_schema_privilege(
-                    'aprm_rls_validator',
-                    'public',
-                    'USAGE'
-                ) AS validator_has_schema_usage,
-                has_schema_privilege(
-                    'aprm_rls_validator',
-                    'public',
-                    'CREATE'
-                ) AS validator_has_schema_create,
-                has_table_privilege(
-                    'aprm_rls_validator',
-                    'public.users',
-                    'SELECT'
-                ) AS validator_can_read_users,
-                has_table_privilege(
-                    'aprm_rls_validator',
-                    'public.tenant_user_memberships',
-                    'SELECT'
-                ) AS validator_can_read_memberships
+
+                EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conrelid =
+                        'public.tenant_user_memberships'::regclass
+                      AND conname =
+                        'uq_tenant_memberships_tenant_user'
+                      AND contype = 'u'
+                ) AS membership_unique_valid,
+
+                to_regprocedure(
+                    'public.enforce_active_tenant_actor_membership()'
+                ) IS NULL AS function_not_exists
         SQL);
 
         if ($result->schema_name !== self::SCHEMA) {
             throw new RuntimeException(
-                'Migration 19 requires the public schema. ' .
-                'Current schema: ' . $result->schema_name
+                'Migration 19 requires the public schema.'
             );
         }
 
@@ -209,62 +191,44 @@ return new class extends Migration
             );
         }
 
+        if (!$result->migration_user_is_superuser) {
+            throw new RuntimeException(
+                'Migration 19 must be executed by a PostgreSQL SUPERUSER.'
+            );
+        }
+
         if (!$result->validator_role_valid) {
             throw new RuntimeException(
-                'Role aprm_rls_validator must exist, be NOLOGIN ' .
-                'and have BYPASSRLS.'
+                'aprm_rls_validator must exist as NOLOGIN, ' .
+                'NOSUPERUSER and BYPASSRLS.'
             );
         }
 
-        if (!$result->migration_user_is_member) {
+        if (!$result->membership_unique_valid) {
             throw new RuntimeException(
-                'The migration database role must be a member ' .
-                'of aprm_rls_validator.'
+                'Required unique constraint ' .
+                'uq_tenant_memberships_tenant_user is missing.'
             );
         }
 
-        if (!$result->validator_has_schema_usage ||
-            !$result->validator_has_schema_create) {
+        if (!$result->function_not_exists) {
             throw new RuntimeException(
-                'aprm_rls_validator requires USAGE and temporary ' .
-                'CREATE privileges on schema public.'
-            );
-        }
-
-        if (!$result->validator_can_read_users ||
-            !$result->validator_can_read_memberships) {
-            throw new RuntimeException(
-                'aprm_rls_validator requires SELECT privileges ' .
-                'on users and tenant_user_memberships.'
-            );
-        }
-
-        $functionExists = DB::selectOne(
-            "SELECT to_regprocedure(
-                'public.enforce_active_tenant_actor_membership()'
-            ) IS NOT NULL AS exists"
-        );
-
-        if ($functionExists->exists) {
-            throw new RuntimeException(
-                'The actor validation function already exists. ' .
-                'Inspect the database before proceeding.'
+                'Actor validation function already exists.'
             );
         }
     }
 
     /**
-     * Ensure every referenced table and actor column exists.
+     * Verify every source column and original FK.
      */
-    private function validateActorColumns(): void
+    private function validateMappings(): void
     {
-        $mappings = array_merge(
-            $this->actorMappings(),
-            [$this->inviterMapping()]
-        );
+        foreach ($this->mappings() as $mapping) {
+            $table = $mapping['table'];
+            $column = $mapping['column'];
+            $oldFk = $mapping['old_fk'];
 
-        foreach ($mappings as $mapping) {
-            $exists = DB::selectOne(
+            $columnExists = DB::selectOne(
                 <<<'SQL'
                     SELECT EXISTS (
                         SELECT 1
@@ -274,16 +238,34 @@ return new class extends Migration
                           AND column_name = ?
                     ) AS exists
                 SQL,
+                [$table, $column]
+            );
+
+            if (!$columnExists->exists) {
+                throw new RuntimeException(
+                    "Missing column: {$table}.{$column}"
+                );
+            }
+
+            $fkExists = DB::selectOne(
+                <<<'SQL'
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM pg_constraint
+                        WHERE conrelid = to_regclass(?)
+                          AND conname = ?
+                          AND contype = 'f'
+                    ) AS exists
+                SQL,
                 [
-                    $mapping['table'],
-                    $mapping['column'],
+                    'public.' . $table,
+                    $oldFk,
                 ]
             );
 
-            if (!$exists->exists) {
+            if (!$fkExists->exists) {
                 throw new RuntimeException(
-                    "Missing actor column: {$mapping['table']}." .
-                    "{$mapping['column']}"
+                    "Original foreign key {$oldFk} is missing."
                 );
             }
         }
@@ -292,15 +274,36 @@ return new class extends Migration
     public function up(): void
     {
         $this->validatePrerequisites();
-        $this->validateActorColumns();
+        $this->validateMappings();
 
         /*
-         * 1. Create a narrowly scoped validation function.
+         * 1. Give the validator temporary privileges.
          *
-         * SECURITY DEFINER allows this function to read the
-         * membership and user rows despite FORCE ROW LEVEL SECURITY.
+         * The migration runner is a SUPERUSER.
+         * The application account raymand receives none
+         * of these privileges.
+         */
+
+        DB::statement(
+            'GRANT USAGE, CREATE ON SCHEMA public
+             TO aprm_rls_validator'
+        );
+
+        DB::statement(
+            'GRANT SELECT ON
+                public.users,
+                public.tenant_user_memberships
+             TO aprm_rls_validator'
+        );
+
+        /*
+         * 2. Create the validation function.
          *
-         * Its owner is the dedicated NOLOGIN/BYPASSRLS role.
+         * FOR SHARE locks the matching membership and user
+         * rows until the transaction completes.
+         *
+         * SECURITY DEFINER executes the function using
+         * the dedicated validator role.
          */
 
         DB::unprepared(<<<'SQL'
@@ -312,8 +315,8 @@ return new class extends Migration
             AS $function$
             DECLARE
                 actor_id UUID;
-                membership_is_valid BOOLEAN;
             BEGIN
+
                 actor_id :=
                     NULLIF(
                         to_jsonb(NEW)->>TG_ARGV[0],
@@ -321,31 +324,33 @@ return new class extends Migration
                     )::UUID;
 
                 /*
-                 * Nullable actor columns may legitimately be NULL.
+                 * Nullable actor columns are allowed.
                  */
                 IF actor_id IS NULL THEN
                     RETURN NEW;
                 END IF;
 
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM public.tenant_user_memberships AS m
-                    INNER JOIN public.users AS u
-                        ON u.id = m.user_id
-                    WHERE m.tenant_id = NEW.tenant_id
-                      AND m.user_id = actor_id
-                      AND m.status = 'ACTIVE'
-                      AND (
-                          m.expires_at IS NULL
-                          OR m.expires_at > CURRENT_TIMESTAMP
-                      )
-                      AND u.is_active = TRUE
-                )
-                INTO membership_is_valid;
+                /*
+                 * Validate same-tenant active membership
+                 * and active global user status.
+                 */
+                PERFORM 1
+                FROM public.tenant_user_memberships AS m
+                INNER JOIN public.users AS u
+                    ON u.id = m.user_id
+                WHERE m.tenant_id = NEW.tenant_id
+                  AND m.user_id = actor_id
+                  AND m.status = 'ACTIVE'
+                  AND (
+                      m.expires_at IS NULL
+                      OR m.expires_at > CURRENT_TIMESTAMP
+                  )
+                  AND u.is_active = TRUE
+                FOR SHARE OF m, u;
 
-                IF NOT membership_is_valid THEN
+                IF NOT FOUND THEN
                     RAISE EXCEPTION
-                        'Actor must be an active user with an active, unexpired membership in the same tenant.'
+                        'Actor must be an active user with an active and unexpired membership in the same tenant.'
                         USING
                             ERRCODE = '23514',
                             CONSTRAINT =
@@ -358,47 +363,49 @@ return new class extends Migration
         SQL);
 
         /*
-         * Transfer function ownership to the dedicated
-         * BYPASSRLS role.
+         * 3. Transfer function ownership.
+         *
+         * The dedicated role has BYPASSRLS, but is not
+         * a SUPERUSER and cannot log in.
          */
         DB::statement(
-            'ALTER FUNCTION public.enforce_active_tenant_actor_membership()
+            'ALTER FUNCTION
+                public.enforce_active_tenant_actor_membership()
              OWNER TO aprm_rls_validator'
         );
 
         /*
-         * 2. Replace actor foreign keys and create triggers.
+         * 4. Remove public direct execution permission.
          */
-
-        $mappings = array_merge(
-            $this->actorMappings(),
-            [$this->inviterMapping()]
+        DB::statement(
+            'REVOKE ALL ON FUNCTION
+                public.enforce_active_tenant_actor_membership()
+             FROM PUBLIC'
         );
 
-        foreach ($mappings as $mapping) {
+        /*
+         * 5. Replace the original user FKs with
+         * tenant-scoped membership FKs.
+         */
+
+        foreach ($this->mappings() as $mapping) {
             $table = $mapping['table'];
             $column = $mapping['column'];
             $oldFk = $mapping['old_fk'];
             $newFk = $mapping['new_fk'];
             $trigger = $mapping['trigger'];
 
-            $deleteAction = $mapping['delete_action'];
+            $deleteAction = $mapping['delete'];
 
-            /*
-             * For SET NULL, null only the actor column.
-             * Do not null tenant_id.
-             *
-             * PostgreSQL 15+ supports this column-list syntax.
-             */
             if ($deleteAction === 'SET NULL') {
-                $onDeleteSql = "SET NULL ({$column})";
+                $onDelete = "SET NULL ({$column})";
             } else {
-                $onDeleteSql = 'RESTRICT';
+                $onDelete = 'RESTRICT';
             }
 
             DB::statement("
                 ALTER TABLE public.{$table}
-                DROP CONSTRAINT IF EXISTS {$oldFk}
+                DROP CONSTRAINT {$oldFk}
             ");
 
             DB::statement("
@@ -407,9 +414,12 @@ return new class extends Migration
                 FOREIGN KEY (tenant_id, {$column})
                 REFERENCES public.tenant_user_memberships
                     (tenant_id, user_id)
-                ON DELETE {$onDeleteSql}
+                ON DELETE {$onDelete}
             ");
 
+            /*
+             * Validate both actor changes and tenant changes.
+             */
             DB::statement("
                 CREATE TRIGGER {$trigger}
                 BEFORE INSERT OR UPDATE OF tenant_id, {$column}
@@ -423,39 +433,23 @@ return new class extends Migration
         }
 
         /*
-         * 3. The function is used by triggers only.
-         * Do not expose direct execution to PUBLIC.
+         * 6. Remove temporary CREATE privilege.
+         *
+         * Keep USAGE and SELECT for function execution.
          */
-        DB::statement(<<<'SQL'
-            REVOKE ALL
-            ON FUNCTION public.enforce_active_tenant_actor_membership()
-            FROM PUBLIC
-        SQL);
-
-        /*
-         * The validator role no longer needs CREATE on the schema.
-         * It remains the function owner and retains its SELECT access.
-         */
-        DB::statement(<<<'SQL'
-            REVOKE CREATE
-            ON SCHEMA public
-            FROM aprm_rls_validator
-        SQL);
+        DB::statement(
+            'REVOKE CREATE ON SCHEMA public
+             FROM aprm_rls_validator'
+        );
     }
 
     public function down(): void
     {
-        $mappings = array_merge(
-            $this->actorMappings(),
-            [$this->inviterMapping()]
-        );
-
         /*
-         * 1. Remove triggers and tenant-scoped membership FKs.
+         * 1. Remove all membership triggers and FKs.
          */
-        foreach ($mappings as $mapping) {
+        foreach ($this->mappings() as $mapping) {
             $table = $mapping['table'];
-            $column = $mapping['column'];
             $trigger = $mapping['trigger'];
             $newFk = $mapping['new_fk'];
 
@@ -473,11 +467,11 @@ return new class extends Migration
         /*
          * 2. Restore the original user foreign keys.
          */
-        foreach ($mappings as $mapping) {
+        foreach ($this->mappings() as $mapping) {
             $table = $mapping['table'];
             $column = $mapping['column'];
             $oldFk = $mapping['old_fk'];
-            $deleteAction = $mapping['delete_action'];
+            $deleteAction = $mapping['delete'];
 
             DB::statement("
                 ALTER TABLE public.{$table}
@@ -489,11 +483,16 @@ return new class extends Migration
         }
 
         /*
-         * 3. Remove the validation function.
+         * 3. Drop the validation function.
          */
-        DB::statement(<<<'SQL'
-            DROP FUNCTION IF EXISTS
-                public.enforce_active_tenant_actor_membership()
-        SQL);
+        DB::statement(
+            'DROP FUNCTION IF EXISTS
+                public.enforce_active_tenant_actor_membership()'
+        );
+
+        /*
+         * The validator role retains its basic SELECT and
+         * USAGE grants. CREATE was already revoked in up().
+         */
     }
 };
