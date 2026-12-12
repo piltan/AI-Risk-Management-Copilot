@@ -4,15 +4,15 @@
 namespace App\Services\Rbac;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class GrantRolePermissions
 {
     /**
-     * Grant permissions to a role within the same tenant.
+     * Grant permissions to a role within a tenant.
      *
-     * This operation is additive:
-     * existing permissions are never removed.
+     * @return int Number of newly granted permissions
      */
     public function grant(
         string $tenantId,
@@ -20,30 +20,9 @@ class GrantRolePermissions
         string $targetRoleId,
         array $permissionCodes
     ): int {
+        $permissionCodes = array_values(array_unique($permissionCodes));
 
-        if (empty($permissionCodes)) {
-            throw ValidationException::withMessages([
-                'permissions' => 'At least one permission is required.',
-            ]);
-        }
-
-        foreach ($permissionCodes as $code) {
-            if (
-                !is_string($code) ||
-                preg_match(
-                    '/^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*)+$/',
-                    $code
-                ) !== 1
-            ) {
-                throw ValidationException::withMessages([
-                    'permissions' => 'Invalid permission code.',
-                ]);
-            }
-        }
-
-        $permissionCodes = array_values(
-            array_unique($permissionCodes)
-        );
+        $this->validatePermissionCodes($permissionCodes);
 
         return DB::transaction(function () use (
             $tenantId,
@@ -51,12 +30,18 @@ class GrantRolePermissions
             $targetRoleId,
             $permissionCodes
         ) {
+            /*
+             * Serialize RBAC changes within this tenant.
+             * Grant and revoke services must use the same lock.
+             */
+            DB::select(
+                'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
+                [$tenantId]
+            );
 
             /*
-             * Step 1:
-             * Lock and validate the actor's role.
+             * 1. Lock and validate actor role.
              */
-
             $actorRole = DB::table('tenant_roles')
                 ->where('tenant_id', $tenantId)
                 ->where('role_code', $actorRoleCode)
@@ -64,49 +49,34 @@ class GrantRolePermissions
                 ->lockForUpdate()
                 ->first();
 
-            abort_unless(
-                $actorRole !== null,
-                403,
-                'The actor role is invalid or inactive.'
-            );
+            abort_unless($actorRole, 403);
 
             /*
-             * Step 2:
-             * Load permissions currently assigned to the actor.
+             * 2. Load actor permissions.
              */
-
-            $actorPermissions = DB::table('role_permissions as assignments')
+            $actorPermissions = DB::table('role_permissions')
                 ->join(
                     'permissions',
                     'permissions.id',
                     '=',
-                    'assignments.permission_id'
+                    'role_permissions.permission_id'
                 )
-                ->where('assignments.tenant_id', $tenantId)
-                ->where('assignments.role_id', $actorRole->id)
+                ->where('role_permissions.tenant_id', $tenantId)
+                ->where('role_permissions.role_id', $actorRole->id)
                 ->pluck('permissions.code')
                 ->all();
 
             /*
-             * Step 3:
-             * Actor must be allowed to assign permissions.
+             * 3. Verify permission-management authority.
              */
-
             abort_unless(
-                in_array(
-                    'role.assign_permissions',
-                    $actorPermissions,
-                    true
-                ),
-                403,
-                'Permission assignment is not allowed.'
+                in_array('role.assign_permissions', $actorPermissions, true),
+                403
             );
 
             /*
-             * Step 4:
-             * Lock and validate target role.
+             * 4. Lock target role.
              */
-
             $targetRole = DB::table('tenant_roles')
                 ->where('tenant_id', $tenantId)
                 ->where('id', $targetRoleId)
@@ -114,121 +84,102 @@ class GrantRolePermissions
                 ->lockForUpdate()
                 ->first();
 
-            abort_unless(
-                $targetRole !== null,
-                404,
-                'Target role was not found.'
-            );
+            abort_unless($targetRole, 404);
 
             /*
-             * Step 5:
-             * Only OWNER can modify the OWNER role.
+             * 5. Protect OWNER role.
+             *
+             * Actual tenant ownership is not yet modeled.
+             * Therefore OWNER permissions cannot be changed
+             * through this service.
              */
-
             if ($targetRole->role_code === 'OWNER') {
-                abort_unless(
-                    $actorRoleCode === 'OWNER',
-                    403,
-                    'Only the organization owner can modify the OWNER role.'
-                );
+                abort(403, 'The OWNER role cannot be modified.');
             }
 
             /*
-             * Step 6:
-             * Verify that all requested permissions exist.
+             * 6. Resolve requested permissions.
              */
-
-            $existingPermissions = DB::table('permissions')
-                ->whereIn('code', $permissionCodes)
-                ->pluck('code')
-                ->all();
-
-            abort_unless(
-                count($existingPermissions) === count($permissionCodes),
-                422,
-                'One or more permissions do not exist.'
-            );
-
-            /*
-             * Step 7:
-             * Prevent privilege escalation.
-             *
-             * The actor cannot grant a permission
-             * that the actor does not possess.
-             */
-
-            $unauthorizedPermissions = array_diff(
-                $permissionCodes,
-                $actorPermissions
-            );
-
-            abort_unless(
-                empty($unauthorizedPermissions),
-                403,
-                'You cannot grant permissions you do not possess.'
-            );
-
-            /*
-             * Step 8:
-             * Resolve permission IDs.
-             */
-
             $permissions = DB::table('permissions')
                 ->whereIn('code', $permissionCodes)
                 ->get(['id', 'code']);
 
+            if ($permissions->count() !== count($permissionCodes)) {
+                throw ValidationException::withMessages([
+                    'permissions' => [
+                        'One or more permissions do not exist.',
+                    ],
+                ]);
+            }
+
             /*
-             * Step 9:
-             * Add only missing assignments.
+             * 7. Prevent privilege escalation.
              *
-             * Existing assignments are preserved.
+             * Actor can grant only permissions it already has.
              */
+            foreach ($permissionCodes as $permissionCode) {
+                if (! in_array($permissionCode, $actorPermissions, true)) {
+                    abort(
+                        403,
+                        'You cannot grant a permission you do not possess.'
+                    );
+                }
+            }
 
-            $existingIds = DB::table('role_permissions')
-                ->where('tenant_id', $tenantId)
-                ->where('role_id', $targetRole->id)
-                ->whereIn(
-                    'permission_id',
-                    $permissions->pluck('id')->all()
-                )
-                ->pluck('permission_id')
-                ->all();
-
-            $existingIds = array_map(
-                'strval',
-                $existingIds
-            );
-
+            /*
+             * 8. Insert missing assignments.
+             */
             $now = now();
 
-            $newAssignments = [];
+            $rows = [];
 
             foreach ($permissions as $permission) {
-
-                if (in_array(
-                    (string) $permission->id,
-                    $existingIds,
-                    true
-                )) {
-                    continue;
-                }
-
-                $newAssignments[] = [
-                    'id' => (string) \Illuminate\Support\Str::uuid(),
+                $rows[] = [
+                    'id' => (string) Str::uuid(),
                     'tenant_id' => $tenantId,
-                    'role_id' => $targetRole->id,
+                    'role_id' => $targetRoleId,
                     'permission_id' => $permission->id,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ];
             }
 
-            if (!empty($newAssignments)) {
-                DB::table('role_permissions')
-                    ->insert($newAssignments);
+            if (empty($rows)) {
+                return 0;
             }
 
-            return count($newAssignments);
+            return DB::table('role_permissions')
+                ->insertOrIgnore($rows);
         });
+    }
+
+    /**
+     * Validate permission code format.
+     */
+    private function validatePermissionCodes(array $permissionCodes): void
+    {
+        if (empty($permissionCodes)) {
+            throw ValidationException::withMessages([
+                'permissions' => [
+                    'At least one permission must be provided.',
+                ],
+            ]);
+        }
+
+        foreach ($permissionCodes as $permissionCode) {
+            if (
+                ! is_string($permissionCode) ||
+                ! preg_match(
+                    '/^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*)+$/',
+                    $permissionCode
+                )
+            ) {
+                throw ValidationException::withMessages([
+                    'permissions' => [
+                        'One or more permission codes are invalid.',
+                    ],
+                ]);
+            }
+        }
     }
 }
