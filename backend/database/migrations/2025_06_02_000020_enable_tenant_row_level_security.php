@@ -20,12 +20,22 @@ return new class extends Migration
             user_context TEXT;
         BEGIN
 
+            /*
+             * 0. Validate execution schema.
+             */
+
             current_schema_name := current_schema();
 
             IF current_schema_name IS NULL THEN
                 RAISE EXCEPTION
                     'Unable to determine current database schema';
             END IF;
+
+            IF current_schema_name <> 'public' THEN
+                RAISE EXCEPTION
+                    'RLS migration must run in the public schema';
+            END IF;
+
 
             /*
              * Context expressions.
@@ -75,25 +85,94 @@ return new class extends Migration
 
 
             /*
-             * 2. Validate required membership columns.
+             * 2. Validate required UUID columns.
              */
 
             IF NOT EXISTS (
                 SELECT 1
-                FROM information_schema.columns
-                WHERE table_schema = current_schema_name
-                  AND table_name = 'tenant_user_memberships'
-                  AND column_name = 'tenant_id'
-            ) OR NOT EXISTS (
-                SELECT 1
-                FROM information_schema.columns
-                WHERE table_schema = current_schema_name
-                  AND table_name = 'tenant_user_memberships'
-                  AND column_name = 'user_id'
+                FROM pg_attribute a
+                JOIN pg_class c
+                  ON c.oid = a.attrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema_name
+                  AND c.relname = 'tenants'
+                  AND a.attname = 'id'
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND a.atttypid = 'uuid'::regtype
             ) THEN
 
                 RAISE EXCEPTION
-                    'tenant_user_memberships must contain tenant_id and user_id';
+                    'tenants.id must be UUID';
+
+            END IF;
+
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute a
+                JOIN pg_class c
+                  ON c.oid = a.attrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema_name
+                  AND c.relname = 'tenant_user_memberships'
+                  AND a.attname = 'tenant_id'
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND a.atttypid = 'uuid'::regtype
+            ) THEN
+
+                RAISE EXCEPTION
+                    'tenant_user_memberships.tenant_id must be UUID';
+
+            END IF;
+
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute a
+                JOIN pg_class c
+                  ON c.oid = a.attrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema_name
+                  AND c.relname = 'tenant_user_memberships'
+                  AND a.attname = 'user_id'
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND a.atttypid = 'uuid'::regtype
+            ) THEN
+
+                RAISE EXCEPTION
+                    'tenant_user_memberships.user_id must be UUID';
+
+            END IF;
+
+
+            /*
+             * Every tenant_id column must use UUID.
+             * Include ordinary and partitioned tables.
+             */
+
+            IF EXISTS (
+                SELECT 1
+                FROM pg_attribute a
+                JOIN pg_class c
+                  ON c.oid = a.attrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema_name
+                  AND c.relkind IN ('r', 'p')
+                  AND a.attname = 'tenant_id'
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND a.atttypid <> 'uuid'::regtype
+            ) THEN
+
+                RAISE EXCEPTION
+                    'All tenant_id columns must use UUID data type';
 
             END IF;
 
@@ -606,6 +685,11 @@ return new class extends Migration
             IF current_schema_name IS NULL THEN
                 RAISE EXCEPTION
                     'Unable to determine current database schema';
+            END IF;
+
+            IF current_schema_name <> 'public' THEN
+                RAISE EXCEPTION
+                    'RLS rollback must run in the public schema';
             END IF;
 
 
