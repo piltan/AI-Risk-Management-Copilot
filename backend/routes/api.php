@@ -29,17 +29,10 @@ Route::prefix('v1')->group(function () {
 
     Route::middleware([
         'auth:sanctum',
-        'resolve.tenant',
         'tenant.context',
     ])
     ->prefix('tenants/{tenant_id}')
     ->group(function () {
-
-        /*
-        |--------------------------------------------------------------------------
-        | Tenant Context
-        |--------------------------------------------------------------------------
-        */
 
         Route::get('/context', function (Request $request) {
 
