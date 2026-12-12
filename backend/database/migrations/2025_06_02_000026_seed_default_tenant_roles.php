@@ -71,45 +71,20 @@ return new class extends Migration
             ) AS defaults(role_code, name, description)
 
             ON CONFLICT (tenant_id, role_code)
-            DO UPDATE SET
-                is_system = TRUE,
-                updated_at = CURRENT_TIMESTAMP;
+            DO NOTHING;
         SQL);
     }
 
     public function down(): void
     {
         /*
-         * Remove only default roles that are not referenced
-         * by memberships or role-permission assignments.
+         * Intentionally preserve seeded roles.
          *
-         * Referenced roles are preserved.
+         * Some roles may have been assigned to memberships
+         * or customized after this migration.
+         *
+         * Removing them automatically could destroy
+         * organizational access configuration.
          */
-
-        DB::statement(<<<'SQL'
-            DELETE FROM tenant_roles AS roles
-            WHERE roles.is_system = TRUE
-              AND roles.role_code IN (
-                  'OWNER',
-                  'ADMIN',
-                  'RISK_MANAGER',
-                  'RISK_ANALYST',
-                  'RISK_REVIEWER',
-                  'RISK_APPROVER',
-                  'AUDITOR'
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM tenant_user_memberships AS memberships
-                  WHERE memberships.tenant_id = roles.tenant_id
-                    AND memberships.role_code = roles.role_code
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM role_permissions AS assignments
-                  WHERE assignments.tenant_id = roles.tenant_id
-                    AND assignments.role_id = roles.id
-              );
-        SQL);
     }
 };
