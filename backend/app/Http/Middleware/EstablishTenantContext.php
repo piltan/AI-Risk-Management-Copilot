@@ -28,7 +28,15 @@ class EstablishTenantContext
             ], 401);
         }
 
-        $userId = (string) $user->getAuthIdentifier();
+        $userId = strtolower(
+            (string) $user->getAuthIdentifier()
+        );
+
+        if (!$this->isValidUuid($userId)) {
+            return response()->json([
+                'message' => 'Invalid authenticated user identifier.',
+            ], 401);
+        }
 
 
         /*
@@ -39,19 +47,53 @@ class EstablishTenantContext
 
         if (
             !is_string($tenantId) ||
-            !preg_match(
-                '/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i',
-                $tenantId
-            )
+            !$this->isValidUuid($tenantId)
         ) {
             return response()->json([
                 'message' => 'Invalid tenant identifier.',
             ], 400);
         }
 
+        $tenantId = strtolower($tenantId);
+
 
         /*
-         * 3. Establish transaction.
+         * 3. Load HMAC secret from environment-backed config.
+         *
+         * The same binary secret must be provisioned in
+         * public.aprm_context_secrets.
+         */
+
+        $encodedSecret = config(
+            'tenant_context.secret_base64'
+        );
+
+        if (
+            !is_string($encodedSecret) ||
+            $encodedSecret === ''
+        ) {
+            return response()->json([
+                'message' => 'Tenant security configuration is unavailable.',
+            ], 503);
+        }
+
+        $secret = base64_decode(
+            $encodedSecret,
+            true
+        );
+
+        if (
+            $secret === false ||
+            strlen($secret) < 32
+        ) {
+            return response()->json([
+                'message' => 'Tenant security configuration is invalid.',
+            ], 503);
+        }
+
+
+        /*
+         * 4. Establish transaction on the application connection.
          */
 
         $connection = DB::connection();
@@ -62,36 +104,116 @@ class EstablishTenantContext
                 $next,
                 $connection,
                 $userId,
-                $tenantId
-            ) {
+                $tenantId,
+                $secret
+            ): Response {
 
                 /*
-                 * 4. Clear transaction-local context.
-                 */
-
-                $connection->select(
-                    "SELECT set_config('app.user_id', '', true)"
-                );
-
-                $connection->select(
-                    "SELECT set_config('app.tenant_id', '', true)"
-                );
-
-
-                /*
-                 * 5. Establish authenticated user context.
+                 * 5. Clear transaction-local context.
                  *
-                 * Required for membership SELECT policy.
+                 * This prevents accidental reuse of settings
+                 * established earlier in the transaction.
                  */
 
-                $connection->select(
-                    "SELECT set_config('app.user_id', ?, true)",
-                    [$userId]
+                $contextSettings = [
+                    'app.user_id',
+                    'app.tenant_id',
+                    'app.context_expires_at',
+                    'app.context_signature',
+                ];
+
+                foreach ($contextSettings as $setting) {
+                    $connection->select(
+                        'SELECT set_config(?, ?, true)',
+                        [$setting, '']
+                    );
+                }
+
+
+                /*
+                 * 6. Obtain current PostgreSQL transaction ID.
+                 *
+                 * The signature is bound to this transaction.
+                 */
+
+                $transaction = $connection->selectOne(
+                    'SELECT txid_current()::text AS transaction_id'
+                );
+
+                if (
+                    !$transaction ||
+                    !isset($transaction->transaction_id)
+                ) {
+                    return response()->json([
+                        'message' => 'Unable to establish secure tenant context.',
+                    ], 503);
+                }
+
+                $transactionId = (string) $transaction->transaction_id;
+
+
+                /*
+                 * 7. Generate a short-lived context.
+                 *
+                 * Lifetime: 240 seconds.
+                 */
+
+                $expiresAt = time() + 240;
+
+
+                /*
+                 * 8. Build canonical HMAC payload.
+                 *
+                 * Format must exactly match PostgreSQL:
+                 *
+                 * tenant_id|user_id|expires_at|transaction_id
+                 */
+
+                $payload =
+                    $tenantId
+                    . '|'
+                    . $userId
+                    . '|'
+                    . $expiresAt
+                    . '|'
+                    . $transactionId;
+
+
+                /*
+                 * 9. Generate HMAC-SHA256 signature.
+                 */
+
+                $signature = hash_hmac(
+                    'sha256',
+                    $payload,
+                    $secret
                 );
 
 
                 /*
-                 * 6. Validate active user.
+                 * 10. Establish signed transaction-local context.
+                 */
+
+                $settings = [
+                    'app.user_id' => $userId,
+                    'app.tenant_id' => $tenantId,
+                    'app.context_expires_at' => (string) $expiresAt,
+                    'app.context_signature' => $signature,
+                ];
+
+                foreach ($settings as $setting => $value) {
+                    $connection->select(
+                        'SELECT set_config(?, ?, true)',
+                        [$setting, $value]
+                    );
+                }
+
+
+                /*
+                 * 11. Validate active global user.
+                 *
+                 * The users table is expected not to be
+                 * tenant-scoped by Migration 20.
                  */
 
                 $activeUser = $connection
@@ -109,7 +231,40 @@ class EstablishTenantContext
 
 
                 /*
-                 * 7. Validate active tenant membership.
+                 * 12. Validate signed context in PostgreSQL.
+                 *
+                 * The SECURITY DEFINER function verifies:
+                 * - Context completeness
+                 * - HMAC signature
+                 * - Transaction binding
+                 * - Expiration
+                 * - Active tenant membership
+                 */
+
+                $validation = $connection->selectOne(
+                    'SELECT public.aprm_is_valid_tenant_context()
+                        AS valid'
+                );
+
+                $isValid = $validation
+                    && in_array(
+                        $validation->valid,
+                        [true, 1, '1', 't', 'true'],
+                        true
+                    );
+
+                if (!$isValid) {
+                    return response()->json([
+                        'message' => 'Invalid or expired tenant context.',
+                    ], 403);
+                }
+
+
+                /*
+                 * 13. Load the validated membership.
+                 *
+                 * The signed context now satisfies the
+                 * membership SELECT RLS policy.
                  */
 
                 $membership = $connection
@@ -119,10 +274,8 @@ class EstablishTenantContext
                     ->where('status', 'ACTIVE')
                     ->where(function ($query) {
                         $query->whereNull('expires_at')
-                            ->orWhere(
-                                'expires_at',
-                                '>',
-                                now()
+                            ->orWhereRaw(
+                                'expires_at > CURRENT_TIMESTAMP'
                             );
                     })
                     ->sharedLock()
@@ -136,17 +289,7 @@ class EstablishTenantContext
 
 
                 /*
-                 * 8. Establish tenant context.
-                 */
-
-                $connection->select(
-                    "SELECT set_config('app.tenant_id', ?, true)",
-                    [$tenantId]
-                );
-
-
-                /*
-                 * 9. Set trusted request attributes.
+                 * 14. Set trusted request attributes.
                  */
 
                 $request->attributes->set(
@@ -166,11 +309,26 @@ class EstablishTenantContext
 
 
                 /*
-                 * 10. Continue request inside transaction.
+                 * 15. Continue request inside the same transaction.
+                 *
+                 * All tenant-scoped queries must use this
+                 * same database connection.
                  */
 
                 return $next($request);
             }
         );
+    }
+
+
+    /**
+     * Validate UUID format.
+     */
+    private function isValidUuid(string $value): bool
+    {
+        return preg_match(
+            '/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i',
+            $value
+        ) === 1;
     }
 }
