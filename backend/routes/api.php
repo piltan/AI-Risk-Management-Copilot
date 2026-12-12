@@ -6,43 +6,26 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
+use App\Http\Controllers\Api\V1\TenantMembershipController;
 
 /*
 |--------------------------------------------------------------------------
-| API Routes
-|--------------------------------------------------------------------------
-|
-| API Version: v1
-| Authentication: Laravel Sanctum
-| Multi-tenancy: Tenant Context Middleware
-| Authorization: Tenant Permission Middleware
-|
-*/
-
-/*
-|--------------------------------------------------------------------------
-| Public Routes
+| API Health Check
 |--------------------------------------------------------------------------
 */
 
-Route::prefix('v1')->group(function () {
-
-    Route::get('/health', function () {
-
-        return response()->json([
-            'status' => 'ok',
-            'service' => 'AI-Powered Risk Management System',
-            'version' => '1.0.0',
-        ]);
-
-    })->name('api.v1.health');
-
-});
+Route::get('/v1/health', function () {
+    return response()->json([
+        'status' => 'ok',
+        'service' => 'AI-Powered Risk Management System',
+        'version' => '1.0.0',
+    ]);
+})->name('api.health');
 
 
 /*
 |--------------------------------------------------------------------------
-| Authenticated Tenant Routes
+| Version 1 API
 |--------------------------------------------------------------------------
 */
 
@@ -59,63 +42,45 @@ Route::middleware([
         |--------------------------------------------------------------------------
         */
 
-        Route::get('/context', [
-            TenantContextController::class,
-            'show',
-        ])->name('tenants.context.show');
+        Route::get(
+            '/context',
+            [TenantContextController::class, 'show']
+        )->name('tenants.context.show');
 
 
         /*
         |--------------------------------------------------------------------------
-        | Role Permissions - Read
+        | Role Permissions
         |--------------------------------------------------------------------------
         */
 
-        Route::middleware([
-            'tenant.permission:role.view',
-        ])->group(function () {
-
-            Route::get('/roles/{role_id}/permissions', [
-                RolePermissionController::class,
-                'index',
-            ])->name('tenants.roles.permissions.index');
-
-        });
+        Route::get(
+            '/roles/{role_id}/permissions',
+            [RolePermissionController::class, 'index']
+        )
+            ->middleware('tenant.permission:role.view')
+            ->name('tenants.roles.permissions.index');
 
 
-        /*
-        |--------------------------------------------------------------------------
-        | Role Permissions - Manage
-        |--------------------------------------------------------------------------
-        */
-
-        Route::middleware([
-            'tenant.permission:role.assign_permissions',
-        ])->group(function () {
-
-            /*
-             * Grant permissions
-             */
-            Route::post('/roles/{role_id}/permissions', [
-                RolePermissionController::class,
-                'store',
-            ])->name('tenants.roles.permissions.store');
+        Route::post(
+            '/roles/{role_id}/permissions',
+            [RolePermissionController::class, 'store']
+        )
+            ->middleware('tenant.permission:role.assign_permissions')
+            ->name('tenants.roles.permissions.store');
 
 
-            /*
-             * Revoke permissions
-             */
-            Route::delete('/roles/{role_id}/permissions', [
-                RolePermissionController::class,
-                'destroy',
-            ])->name('tenants.roles.permissions.destroy');
-
-        });
+        Route::delete(
+            '/roles/{role_id}/permissions',
+            [RolePermissionController::class, 'destroy']
+        )
+            ->middleware('tenant.permission:role.assign_permissions')
+            ->name('tenants.roles.permissions.destroy');
 
 
         /*
         |--------------------------------------------------------------------------
-        | Tenant Member Role Management
+        | Tenant Membership Management
         |--------------------------------------------------------------------------
         */
 
@@ -123,10 +88,24 @@ Route::middleware([
             'tenant.permission:user.manage',
         ])->group(function () {
 
+            /*
+             * Assign or change a member's role
+             */
+
             Route::put(
                 '/members/{membership_id}/role',
                 [TenantRoleController::class, 'store']
             )->name('tenants.members.role.update');
+
+
+            /*
+             * Revoke a member's membership
+             */
+
+            Route::delete(
+                '/members/{membership_id}',
+                [TenantMembershipController::class, 'destroy']
+            )->name('tenants.members.destroy');
 
         });
 
