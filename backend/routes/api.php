@@ -1,8 +1,8 @@
 
 <?php
 
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\V1\TenantContextController;
 
 /*
 |--------------------------------------------------------------------------
@@ -34,23 +34,10 @@ Route::prefix('v1')->group(function () {
     ->prefix('tenants/{tenant_id}')
     ->group(function () {
 
-        Route::get('/context', function (Request $request) {
-
-            return response()->json([
-                'tenant_id' => $request->attributes->get(
-                    'tenant_id'
-                ),
-
-                'membership_id' => $request->attributes->get(
-                    'tenant_membership_id'
-                ),
-
-                'role' => $request->attributes->get(
-                    'tenant_role'
-                ),
-            ]);
-
-        })->name('api.tenant.context');
+        Route::get(
+            '/context',
+            [TenantContextController::class, 'show']
+        )->name('api.tenant.context');
 
     });
 
