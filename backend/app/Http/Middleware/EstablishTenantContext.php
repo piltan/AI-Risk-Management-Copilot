@@ -17,7 +17,7 @@ class EstablishTenantContext
     ): Response {
 
         /*
-         * 1. Authentication must happen before tenant resolution.
+         * 1. Resolve authenticated user.
          */
 
         $user = Auth::user();
@@ -30,14 +30,12 @@ class EstablishTenantContext
 
         $userId = (string) $user->getAuthIdentifier();
 
+
         /*
-         * 2. Resolve tenant from request header.
-         *
-         * The header is NOT trusted.
-         * Membership validation is mandatory.
+         * 2. Resolve tenant from route parameter.
          */
 
-        $tenantId = $request->header('X-Tenant-ID');
+        $tenantId = $request->route('tenant_id');
 
         if (
             !is_string($tenantId) ||
@@ -47,15 +45,13 @@ class EstablishTenantContext
             )
         ) {
             return response()->json([
-                'message' => 'A valid X-Tenant-ID header is required.',
+                'message' => 'Invalid tenant identifier.',
             ], 400);
         }
 
+
         /*
-         * 3. Use the default Laravel database connection.
-         *
-         * All tenant-scoped queries in this request must use
-         * this same connection.
+         * 3. Establish transaction.
          */
 
         $connection = DB::connection();
@@ -70,20 +66,22 @@ class EstablishTenantContext
             ) {
 
                 /*
-                 * 4. Clear any previously configured tenant context.
-                 *
-                 * true means transaction-local.
+                 * 4. Clear transaction-local context.
                  */
+
+                $connection->select(
+                    "SELECT set_config('app.user_id', '', true)"
+                );
 
                 $connection->select(
                     "SELECT set_config('app.tenant_id', '', true)"
                 );
 
+
                 /*
-                 * Establish authenticated user context first.
+                 * 5. Establish authenticated user context.
                  *
-                 * This permits the user to read their own
-                 * membership records under Migration 20 RLS.
+                 * Required for membership SELECT policy.
                  */
 
                 $connection->select(
@@ -91,11 +89,9 @@ class EstablishTenantContext
                     [$userId]
                 );
 
+
                 /*
-                 * 5. Validate user existence and active status.
-                 *
-                 * Shared lock prevents concurrent deactivation
-                 * while this request transaction is running.
+                 * 6. Validate active user.
                  */
 
                 $activeUser = $connection
@@ -107,18 +103,13 @@ class EstablishTenantContext
 
                 if (!$activeUser) {
                     return response()->json([
-                        'message' => 'User account is inactive or unavailable.',
+                        'message' => 'User account is inactive.',
                     ], 403);
                 }
 
+
                 /*
-                 * 6. Validate active membership in requested tenant.
-                 *
-                 * Conditions:
-                 * - Same tenant.
-                 * - Same authenticated user.
-                 * - ACTIVE membership.
-                 * - Not expired.
+                 * 7. Validate active tenant membership.
                  */
 
                 $membership = $connection
@@ -139,15 +130,13 @@ class EstablishTenantContext
 
                 if (!$membership) {
                     return response()->json([
-                        'message' => 'You do not have an active membership in this tenant.',
+                        'message' => 'Active tenant membership not found.',
                     ], 403);
                 }
 
+
                 /*
-                 * 7. Establish tenant context.
-                 *
-                 * All subsequent tenant-scoped queries
-                 * are restricted by PostgreSQL RLS.
+                 * 8. Establish tenant context.
                  */
 
                 $connection->select(
@@ -155,8 +144,29 @@ class EstablishTenantContext
                     [$tenantId]
                 );
 
+
                 /*
-                 * 8. Continue request inside the same transaction.
+                 * 9. Set trusted request attributes.
+                 */
+
+                $request->attributes->set(
+                    'tenant_id',
+                    $tenantId
+                );
+
+                $request->attributes->set(
+                    'tenant_membership_id',
+                    (string) $membership->id
+                );
+
+                $request->attributes->set(
+                    'tenant_role',
+                    $membership->role_code
+                );
+
+
+                /*
+                 * 10. Continue request inside transaction.
                  */
 
                 return $next($request);
