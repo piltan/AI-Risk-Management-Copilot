@@ -4,14 +4,12 @@
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Request;
-use Symfony\Component\HttpFoundation\Response;
 
 return Application::configure(basePath: dirname(__DIR__))
 
     /*
     |--------------------------------------------------------------------------
-    | Routing
+    | Routing Configuration
     |--------------------------------------------------------------------------
     */
 
@@ -24,39 +22,43 @@ return Application::configure(basePath: dirname(__DIR__))
 
     /*
     |--------------------------------------------------------------------------
-    | Middleware
+    | Middleware Configuration
     |--------------------------------------------------------------------------
     */
 
     ->withMiddleware(function (Middleware $middleware): void {
 
         /*
-         * Middleware aliases.
+         * Custom Middleware Aliases
          */
 
         $middleware->alias([
+
+            /*
+             * Establish authenticated tenant context
+             * and PostgreSQL RLS session context.
+             */
+
             'tenant.context' =>
                 \App\Http\Middleware\EstablishTenantContext::class,
-        ]);
 
-        /*
-         * Trust proxy configuration is intentionally
-         * left at Laravel defaults until deployment.
-         */
+        ]);
 
     })
 
     /*
     |--------------------------------------------------------------------------
-    | Exceptions
+    | Exception Configuration
     |--------------------------------------------------------------------------
     */
 
     ->withExceptions(function (Exceptions $exceptions): void {
 
         /*
-         * API authentication and authorization exceptions
-         * will use Laravel's default exception handling.
+         * Laravel default exception handling is retained.
+         *
+         * API-specific exception formatting will be
+         * configured in a later development stage.
          */
 
     })
