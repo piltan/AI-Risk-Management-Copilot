@@ -58,10 +58,7 @@ class EstablishTenantContext
 
 
         /*
-         * 3. Load HMAC secret from environment-backed config.
-         *
-         * The same binary secret must be provisioned in
-         * public.aprm_context_secrets.
+         * 3. Load HMAC secret.
          */
 
         $encodedSecret = config(
@@ -93,7 +90,7 @@ class EstablishTenantContext
 
 
         /*
-         * 4. Establish transaction on the application connection.
+         * 4. Establish database transaction.
          */
 
         $connection = DB::connection();
@@ -109,20 +106,17 @@ class EstablishTenantContext
             ): Response {
 
                 /*
-                 * 5. Clear transaction-local context.
-                 *
-                 * This prevents accidental reuse of settings
-                 * established earlier in the transaction.
+                 * 5. Clear previous transaction-local context.
                  */
 
-                $contextSettings = [
+                $settingsToClear = [
                     'app.user_id',
                     'app.tenant_id',
                     'app.context_expires_at',
                     'app.context_signature',
                 ];
 
-                foreach ($contextSettings as $setting) {
+                foreach ($settingsToClear as $setting) {
                     $connection->select(
                         'SELECT set_config(?, ?, true)',
                         [$setting, '']
@@ -131,9 +125,7 @@ class EstablishTenantContext
 
 
                 /*
-                 * 6. Obtain current PostgreSQL transaction ID.
-                 *
-                 * The signature is bound to this transaction.
+                 * 6. Obtain PostgreSQL transaction ID.
                  */
 
                 $transaction = $connection->selectOne(
@@ -149,11 +141,12 @@ class EstablishTenantContext
                     ], 503);
                 }
 
-                $transactionId = (string) $transaction->transaction_id;
+                $transactionId = (string)
+                    $transaction->transaction_id;
 
 
                 /*
-                 * 7. Generate a short-lived context.
+                 * 7. Generate short-lived context.
                  *
                  * Lifetime: 240 seconds.
                  */
@@ -164,23 +157,19 @@ class EstablishTenantContext
                 /*
                  * 8. Build canonical HMAC payload.
                  *
-                 * Format must exactly match PostgreSQL:
-                 *
-                 * tenant_id|user_id|expires_at|transaction_id
+                 * Must match PostgreSQL function exactly.
                  */
 
-                $payload =
-                    $tenantId
-                    . '|'
-                    . $userId
-                    . '|'
-                    . $expiresAt
-                    . '|'
-                    . $transactionId;
+                $payload = implode('|', [
+                    $tenantId,
+                    $userId,
+                    (string) $expiresAt,
+                    $transactionId,
+                ]);
 
 
                 /*
-                 * 9. Generate HMAC-SHA256 signature.
+                 * 9. Generate HMAC-SHA256.
                  */
 
                 $signature = hash_hmac(
@@ -191,17 +180,19 @@ class EstablishTenantContext
 
 
                 /*
-                 * 10. Establish signed transaction-local context.
+                 * 10. Set transaction-local context.
                  */
 
-                $settings = [
+                $contextSettings = [
                     'app.user_id' => $userId,
                     'app.tenant_id' => $tenantId,
                     'app.context_expires_at' => (string) $expiresAt,
                     'app.context_signature' => $signature,
                 ];
 
-                foreach ($settings as $setting => $value) {
+                foreach (
+                    $contextSettings as $setting => $value
+                ) {
                     $connection->select(
                         'SELECT set_config(?, ?, true)',
                         [$setting, $value]
@@ -210,10 +201,9 @@ class EstablishTenantContext
 
 
                 /*
-                 * 11. Validate active global user.
+                 * 11. Validate global user account.
                  *
-                 * The users table is expected not to be
-                 * tenant-scoped by Migration 20.
+                 * users is expected to be a global table.
                  */
 
                 $activeUser = $connection
@@ -231,9 +221,9 @@ class EstablishTenantContext
 
 
                 /*
-                 * 12. Validate signed context in PostgreSQL.
+                 * 12. Validate signed tenant context.
                  *
-                 * The SECURITY DEFINER function verifies:
+                 * PostgreSQL verifies:
                  * - Context completeness
                  * - HMAC signature
                  * - Transaction binding
@@ -261,10 +251,10 @@ class EstablishTenantContext
 
 
                 /*
-                 * 13. Load the validated membership.
+                 * 13. Load and lock active membership.
                  *
-                 * The signed context now satisfies the
-                 * membership SELECT RLS policy.
+                 * This query is protected by the membership
+                 * SELECT policies from Migration 20.
                  */
 
                 $membership = $connection
@@ -289,7 +279,7 @@ class EstablishTenantContext
 
 
                 /*
-                 * 14. Set trusted request attributes.
+                 * 14. Establish trusted request attributes.
                  */
 
                 $request->attributes->set(
@@ -310,9 +300,6 @@ class EstablishTenantContext
 
                 /*
                  * 15. Continue request inside the same transaction.
-                 *
-                 * All tenant-scoped queries must use this
-                 * same database connection.
                  */
 
                 return $next($request);
