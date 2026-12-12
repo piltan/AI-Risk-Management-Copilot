@@ -11,7 +11,7 @@ use App\Http\Controllers\Api\V1\RolePermissionController;
 | API Routes
 |--------------------------------------------------------------------------
 |
-| API version: v1
+| API Version: v1
 | Authentication: Laravel Sanctum
 | Multi-tenancy: Tenant Context Middleware
 | Authorization: Tenant Permission Middleware
@@ -26,15 +26,21 @@ use App\Http\Controllers\Api\V1\RolePermissionController;
 
 Route::prefix('v1')->group(function () {
 
+    /*
+     * API Health Check
+     */
     Route::get('/health', function () {
+
         return response()->json([
             'status' => 'ok',
             'service' => 'AI-Powered Risk Management System',
             'version' => '1.0.0',
         ]);
-    });
+
+    })->name('api.v1.health');
 
 });
+
 
 /*
 |--------------------------------------------------------------------------
@@ -63,7 +69,7 @@ Route::middleware([
 
         /*
         |--------------------------------------------------------------------------
-        | Role Permissions
+        | Role Permissions - Read
         |--------------------------------------------------------------------------
         */
 
@@ -81,7 +87,7 @@ Route::middleware([
 
         /*
         |--------------------------------------------------------------------------
-        | Manage Role Permissions
+        | Role Permissions - Manage
         |--------------------------------------------------------------------------
         */
 
@@ -89,10 +95,22 @@ Route::middleware([
             'tenant.permission:role.assign_permissions',
         ])->group(function () {
 
+            /*
+             * Grant permissions
+             */
             Route::post('/roles/{role_id}/permissions', [
                 RolePermissionController::class,
                 'store',
             ])->name('tenants.roles.permissions.store');
+
+
+            /*
+             * Revoke permissions
+             */
+            Route::delete('/roles/{role_id}/permissions', [
+                RolePermissionController::class,
+                'destroy',
+            ])->name('tenants.roles.permissions.destroy');
 
         });
 
