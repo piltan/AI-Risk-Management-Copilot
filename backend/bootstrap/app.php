@@ -15,6 +15,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'tenant.context' =>
                 \App\Http\Middleware\EstablishTenantContext::class,
+
+            'tenant.permission' =>
+                \App\Http\Middleware\EnsureTenantPermission::class,
         ]);
 
     })
