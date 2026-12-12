@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
+use App\Http\Controllers\Api\V1\TenantRoleController;
 
 /*
 |--------------------------------------------------------------------------
@@ -26,9 +27,6 @@ use App\Http\Controllers\Api\V1\RolePermissionController;
 
 Route::prefix('v1')->group(function () {
 
-    /*
-     * API Health Check
-     */
     Route::get('/health', function () {
 
         return response()->json([
@@ -111,6 +109,24 @@ Route::middleware([
                 RolePermissionController::class,
                 'destroy',
             ])->name('tenants.roles.permissions.destroy');
+
+        });
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | Tenant Member Role Management
+        |--------------------------------------------------------------------------
+        */
+
+        Route::middleware([
+            'tenant.permission:user.manage',
+        ])->group(function () {
+
+            Route::put(
+                '/members/{membership_id}/role',
+                [TenantRoleController::class, 'store']
+            )->name('tenants.members.role.update');
 
         });
 
