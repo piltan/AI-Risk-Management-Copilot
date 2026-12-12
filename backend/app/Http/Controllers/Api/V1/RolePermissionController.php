@@ -5,15 +5,15 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\Rbac\GrantRolePermissions;
+use App\Services\Rbac\RevokeRolePermissions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 class RolePermissionController extends Controller
 {
     /**
-     * Display permissions assigned to a tenant role.
+     * List permissions assigned to a tenant role.
      */
     public function index(
         Request $request,
@@ -21,38 +21,34 @@ class RolePermissionController extends Controller
         string $role_id
     ): JsonResponse {
 
-        $tenantId = $request->attributes->get('tenant_id');
+        $trustedTenantId = $request->attributes->get('tenant_id');
 
         abort_unless(
-            is_string($tenantId) &&
-            hash_equals($tenantId, $tenant_id),
-            403,
-            'Invalid tenant context.'
+            is_string($trustedTenantId) &&
+            hash_equals($trustedTenantId, $tenant_id),
+            403
         );
 
         $role = DB::table('tenant_roles')
-            ->where('tenant_id', $tenantId)
+            ->where('tenant_id', $trustedTenantId)
             ->where('id', $role_id)
             ->first();
 
-        abort_unless(
-            $role !== null,
-            404,
-            'Role not found.'
-        );
+        abort_unless($role, 404);
 
-        $permissions = DB::table('role_permissions as assignments')
+        $permissions = DB::table('role_permissions')
             ->join(
                 'permissions',
                 'permissions.id',
                 '=',
-                'assignments.permission_id'
+                'role_permissions.permission_id'
             )
-            ->where('assignments.tenant_id', $tenantId)
-            ->where('assignments.role_id', $role->id)
+            ->where('role_permissions.tenant_id', $trustedTenantId)
+            ->where('role_permissions.role_id', $role_id)
             ->orderBy('permissions.module')
             ->orderBy('permissions.code')
             ->get([
+                'permissions.id',
                 'permissions.code',
                 'permissions.module',
                 'permissions.name',
@@ -65,7 +61,6 @@ class RolePermissionController extends Controller
                     'id' => $role->id,
                     'code' => $role->role_code,
                     'name' => $role->name,
-                    'is_system' => $role->is_system,
                     'is_active' => $role->is_active,
                 ],
                 'permissions' => $permissions,
@@ -83,22 +78,20 @@ class RolePermissionController extends Controller
         GrantRolePermissions $grantRolePermissions
     ): JsonResponse {
 
-        $tenantId = $request->attributes->get('tenant_id');
+        $trustedTenantId = $request->attributes->get('tenant_id');
+
+        abort_unless(
+            is_string($trustedTenantId) &&
+            hash_equals($trustedTenantId, $tenant_id),
+            403
+        );
 
         $actorRoleCode = $request->attributes->get('tenant_role');
 
         abort_unless(
-            is_string($tenantId) &&
-            hash_equals($tenantId, $tenant_id),
-            403,
-            'Invalid tenant context.'
-        );
-
-        abort_unless(
             is_string($actorRoleCode) &&
             $actorRoleCode !== '',
-            403,
-            'Tenant role context is required.'
+            403
         );
 
         $validated = $request->validate([
@@ -108,7 +101,6 @@ class RolePermissionController extends Controller
                 'min:1',
                 'max:100',
             ],
-
             'permissions.*' => [
                 'required',
                 'string',
@@ -118,18 +110,69 @@ class RolePermissionController extends Controller
         ]);
 
         $grantedCount = $grantRolePermissions->grant(
-            $tenantId,
+            $trustedTenantId,
             $actorRoleCode,
             $role_id,
             $validated['permissions']
         );
 
         return response()->json([
-            'message' => 'Role permissions processed successfully.',
-            'data' => [
-                'role_id' => $role_id,
-                'granted_count' => $grantedCount,
+            'message' => 'Permissions processed successfully.',
+            'granted_count' => $grantedCount,
+        ]);
+    }
+
+    /**
+     * Revoke permissions from a tenant role.
+     */
+    public function destroy(
+        Request $request,
+        string $tenant_id,
+        string $role_id,
+        RevokeRolePermissions $revokeRolePermissions
+    ): JsonResponse {
+
+        $trustedTenantId = $request->attributes->get('tenant_id');
+
+        abort_unless(
+            is_string($trustedTenantId) &&
+            hash_equals($trustedTenantId, $tenant_id),
+            403
+        );
+
+        $actorRoleCode = $request->attributes->get('tenant_role');
+
+        abort_unless(
+            is_string($actorRoleCode) &&
+            $actorRoleCode !== '',
+            403
+        );
+
+        $validated = $request->validate([
+            'permissions' => [
+                'required',
+                'array',
+                'min:1',
+                'max:100',
             ],
-        ], 200);
+            'permissions.*' => [
+                'required',
+                'string',
+                'max:100',
+                'distinct',
+            ],
+        ]);
+
+        $revokedCount = $revokeRolePermissions->revoke(
+            $trustedTenantId,
+            $actorRoleCode,
+            $role_id,
+            $validated['permissions']
+        );
+
+        return response()->json([
+            'message' => 'Permissions revoked successfully.',
+            'revoked_count' => $revokedCount,
+        ]);
     }
 }
