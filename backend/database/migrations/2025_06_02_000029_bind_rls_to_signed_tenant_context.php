@@ -9,140 +9,132 @@ return new class extends Migration
     public function up(): void
     {
         DB::unprepared(<<<'SQL'
-
         DO $$
         DECLARE
             r RECORD;
-
             schema_name TEXT := current_schema();
-
-            tenant_expr TEXT :=
-                'NULLIF(
-                    current_setting(''app.tenant_id'', true),
-                    ''''
-                )::uuid';
-
-            signed_context_expr TEXT :=
-                'public.aprm_is_valid_tenant_context()';
-
+            conflicting_policies TEXT;
+            policy_name CONSTANT TEXT :=
+                'aprm_signed_context_enforce';
+            tenant_policy_name CONSTANT TEXT :=
+                'aprm_signed_tenant_context_enforce';
         BEGIN
 
             /*
-             * Step 1:
-             * Validate schema.
+             * 1. Validate execution schema.
              */
 
-            IF schema_name <> 'public' THEN
+            IF schema_name IS NULL OR schema_name <> 'public' THEN
                 RAISE EXCEPTION
-                    'Migration 29 must run in public schema.';
+                    'Migration 29 must run in public schema';
             END IF;
 
 
             /*
-             * Step 2:
-             * Validate required function.
+             * 2. Validate signed context validator.
              */
 
             IF to_regprocedure(
                 'public.aprm_is_valid_tenant_context()'
             ) IS NULL THEN
                 RAISE EXCEPTION
-                    'Signed tenant context validator is missing.';
+                    'Signed tenant context validator is missing';
             END IF;
 
 
             /*
-             * Step 3:
-             * Validate required tables.
+             * 3. Validate required tables and baseline RLS.
              */
 
-            IF to_regclass(
-                'public.tenants'
-            ) IS NULL THEN
+            IF to_regclass('public.tenants') IS NULL
+               OR to_regclass(
+                    'public.tenant_user_memberships'
+               ) IS NULL THEN
+
                 RAISE EXCEPTION
-                    'Required table public.tenants does not exist.';
+                    'Required tenant tables are missing';
+
             END IF;
 
-
-            IF to_regclass(
-                'public.tenant_user_memberships'
-            ) IS NULL THEN
-                RAISE EXCEPTION
-                    'Required table public.tenant_user_memberships does not exist.';
-            END IF;
-
-
-            /*
-             * Step 4:
-             * Validate tenants RLS.
-             */
 
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_class c
                 JOIN pg_namespace n
-                    ON n.oid = c.relnamespace
-                WHERE n.nspname = 'public'
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = schema_name
                   AND c.relname = 'tenants'
-                  AND c.relrowsecurity = TRUE
-                  AND c.relforcerowsecurity = TRUE
+                  AND c.relrowsecurity
+                  AND c.relforcerowsecurity
             ) THEN
                 RAISE EXCEPTION
-                    'RLS must be enabled and forced on public.tenants.';
+                    'tenants must have ENABLE and FORCE RLS';
             END IF;
 
-
-            /*
-             * Step 5:
-             * Validate membership RLS.
-             *
-             * Membership policies are intentionally
-             * not modified by this migration.
-             */
 
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_class c
                 JOIN pg_namespace n
-                    ON n.oid = c.relnamespace
-                WHERE n.nspname = 'public'
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = schema_name
                   AND c.relname = 'tenant_user_memberships'
-                  AND c.relrowsecurity = TRUE
-                  AND c.relforcerowsecurity = TRUE
+                  AND c.relrowsecurity
+                  AND c.relforcerowsecurity
             ) THEN
                 RAISE EXCEPTION
-                    'RLS must be enabled and forced on tenant_user_memberships.';
+                    'tenant_user_memberships must have ENABLE and FORCE RLS';
             END IF;
 
 
             /*
-             * Step 6:
-             * Add signed-context enforcement to
-             * tenant-scoped tables.
-             *
-             * Existing Migration 20 policies remain intact.
+             * 4. Prevent policy name collisions.
+             */
+
+            SELECT string_agg(
+                format(
+                    '%I.%I (%I)',
+                    n.nspname,
+                    c.relname,
+                    p.polname
+                ),
+                ', '
+            )
+            INTO conflicting_policies
+            FROM pg_policy p
+            JOIN pg_class c
+              ON c.oid = p.polrelid
+            JOIN pg_namespace n
+              ON n.oid = c.relnamespace
+            WHERE n.nspname = schema_name
+              AND p.polname IN (
+                  policy_name,
+                  tenant_policy_name
+              );
+
+            IF conflicting_policies IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'Migration 29 policy name collision'
+                USING DETAIL = conflicting_policies;
+            END IF;
+
+
+            /*
+             * 5. Validate Migration 20 baseline policies.
              */
 
             FOR r IN
-
                 SELECT
-                    c.oid,
                     c.relname AS table_name
-
                 FROM pg_class c
-
                 JOIN pg_namespace n
-                    ON n.oid = c.relnamespace
-
+                  ON n.oid = c.relnamespace
                 WHERE n.nspname = schema_name
-
                   AND c.relkind IN ('r', 'p')
-
                   AND c.relname NOT IN (
                       'tenants',
                       'tenant_user_memberships'
                   )
-
                   AND EXISTS (
                       SELECT 1
                       FROM pg_attribute a
@@ -151,222 +143,74 @@ return new class extends Migration
                         AND a.attnum > 0
                         AND NOT a.attisdropped
                   )
-
+                ORDER BY c.relname
             LOOP
-
-                /*
-                 * Every tenant-scoped table must already
-                 * have RLS enabled and forced.
-                 */
 
                 IF NOT EXISTS (
                     SELECT 1
                     FROM pg_class c
-                    WHERE c.oid = r.oid
-                      AND c.relrowsecurity = TRUE
-                      AND c.relforcerowsecurity = TRUE
+                    JOIN pg_namespace n
+                      ON n.oid = c.relnamespace
+                    JOIN pg_policy p
+                      ON p.polrelid = c.oid
+                    WHERE n.nspname = schema_name
+                      AND c.relname = r.table_name
+                      AND p.polname = 'aprm_tenant_scope_allow'
+                ) OR NOT EXISTS (
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n
+                      ON n.oid = c.relnamespace
+                    JOIN pg_policy p
+                      ON p.polrelid = c.oid
+                    WHERE n.nspname = schema_name
+                      AND c.relname = r.table_name
+                      AND p.polname = 'aprm_tenant_scope_enforce'
                 ) THEN
+
                     RAISE EXCEPTION
-                        'RLS must be enabled and forced on table %.%',
-                        schema_name,
+                        'Migration 20 baseline policies missing on table %',
                         r.table_name;
+
                 END IF;
-
-
-                /*
-                 * Require an existing permissive policy.
-                 *
-                 * Migration 20 is expected to provide it.
-                 */
 
                 IF NOT EXISTS (
                     SELECT 1
-                    FROM pg_policy p
-                    WHERE p.polrelid = r.oid
-                      AND p.polpermissive = TRUE
+                    FROM pg_class c
+                    JOIN pg_namespace n
+                      ON n.oid = c.relnamespace
+                    WHERE n.nspname = schema_name
+                      AND c.relname = r.table_name
+                      AND c.relrowsecurity
+                      AND c.relforcerowsecurity
                 ) THEN
+
                     RAISE EXCEPTION
-                        'No existing permissive RLS policy found on %.%',
-                        schema_name,
+                        'RLS is not enabled and forced on table %',
                         r.table_name;
+
                 END IF;
-
-
-                /*
-                 * Do not overwrite policies owned by
-                 * another migration.
-                 */
-
-                IF EXISTS (
-                    SELECT 1
-                    FROM pg_policy p
-                    WHERE p.polrelid = r.oid
-                      AND p.polname =
-                          'aprm_signed_context_enforce'
-                ) THEN
-                    RAISE EXCEPTION
-                        'Policy aprm_signed_context_enforce already exists on %.%',
-                        schema_name,
-                        r.table_name;
-                END IF;
-
-
-                /*
-                 * Create restrictive signed-context policy.
-                 *
-                 * Existing permissive policies still control
-                 * which operations are allowed.
-                 *
-                 * This policy adds mandatory tenant isolation
-                 * and signed-context validation.
-                 */
-
-                EXECUTE format(
-                    'CREATE POLICY aprm_signed_context_enforce
-                     ON %I.%I
-                     AS RESTRICTIVE
-                     FOR ALL
-                     USING (
-                         tenant_id = %s
-                         AND %s
-                     )
-                     WITH CHECK (
-                         tenant_id = %s
-                         AND %s
-                     )',
-
-                    schema_name,
-                    r.table_name,
-
-                    tenant_expr,
-                    signed_context_expr,
-
-                    tenant_expr,
-                    signed_context_expr
-                );
 
             END LOOP;
 
 
             /*
-             * Step 7:
-             * Protect tenants table.
+             * 6. Add signed-context restrictive policies.
              *
-             * Only SELECT is protected here.
-             * Existing INSERT / UPDATE / DELETE
-             * restrictions remain unchanged.
-             */
-
-            IF EXISTS (
-                SELECT 1
-                FROM pg_policy p
-                WHERE p.polrelid =
-                    'public.tenants'::regclass
-                  AND p.polname =
-                    'aprm_signed_tenant_context_enforce'
-            ) THEN
-                RAISE EXCEPTION
-                    'Signed tenant policy already exists.';
-            END IF;
-
-
-            IF NOT EXISTS (
-                SELECT 1
-                FROM pg_policy p
-                WHERE p.polrelid =
-                    'public.tenants'::regclass
-                  AND p.polpermissive = TRUE
-                  AND p.polcmd IN ('r', '*')
-            ) THEN
-                RAISE EXCEPTION
-                    'No permissive SELECT policy found on public.tenants.';
-            END IF;
-
-
-            CREATE POLICY aprm_signed_tenant_context_enforce
-
-            ON public.tenants
-
-            AS RESTRICTIVE
-
-            FOR SELECT
-
-            USING (
-                id = NULLIF(
-                    current_setting(
-                        'app.tenant_id',
-                        true
-                    ),
-                    ''
-                )::uuid
-
-                AND public.aprm_is_valid_tenant_context()
-            );
-
-
-            /*
-             * Step 8:
-             * Preserve membership policies.
-             *
-             * No SELECT policy is dropped or recreated.
-             * No INSERT / UPDATE / DELETE policy is changed.
-             *
-             * Users must retain the ability to discover
-             * their own tenant memberships before selecting
-             * an active tenant context.
-             */
-
-        END;
-        $$;
-
-        SQL);
-    }
-
-
-    public function down(): void
-    {
-        DB::unprepared(<<<'SQL'
-
-        DO $$
-        DECLARE
-            r RECORD;
-
-            schema_name TEXT := current_schema();
-
-        BEGIN
-
-            IF schema_name <> 'public' THEN
-                RAISE EXCEPTION
-                    'Migration 29 rollback must run in public schema.';
-            END IF;
-
-
-            /*
-             * Step 1:
-             * Remove only policies created by Migration 29.
-             *
-             * Original Migration 20 policies are untouched.
+             * Do not replace or remove Migration 20 policies.
              */
 
             FOR r IN
-
-                SELECT
-                    c.relname AS table_name
-
+                SELECT c.relname AS table_name
                 FROM pg_class c
-
                 JOIN pg_namespace n
-                    ON n.oid = c.relnamespace
-
+                  ON n.oid = c.relnamespace
                 WHERE n.nspname = schema_name
-
                   AND c.relkind IN ('r', 'p')
-
                   AND c.relname NOT IN (
                       'tenants',
                       'tenant_user_memberships'
                   )
-
                   AND EXISTS (
                       SELECT 1
                       FROM pg_attribute a
@@ -375,14 +219,39 @@ return new class extends Migration
                         AND a.attnum > 0
                         AND NOT a.attisdropped
                   )
-
+                ORDER BY c.relname
             LOOP
 
                 EXECUTE format(
-                    'DROP POLICY IF EXISTS
-                     aprm_signed_context_enforce
-                     ON %I.%I',
-
+                    'CREATE POLICY %I
+                     ON %I.%I
+                     AS RESTRICTIVE
+                     FOR ALL
+                     USING (
+                         tenant_id =
+                         NULLIF(
+                             current_setting(
+                                 ''app.tenant_id'',
+                                 true
+                             ),
+                             ''''
+                         )::uuid
+                         AND
+                         public.aprm_is_valid_tenant_context()
+                     )
+                     WITH CHECK (
+                         tenant_id =
+                         NULLIF(
+                             current_setting(
+                                 ''app.tenant_id'',
+                                 true
+                             ),
+                             ''''
+                         )::uuid
+                         AND
+                         public.aprm_is_valid_tenant_context()
+                     )',
+                    policy_name,
                     schema_name,
                     r.table_name
                 );
@@ -391,7 +260,111 @@ return new class extends Migration
 
 
             /*
-             * Step 2:
+             * 7. Protect tenants table.
+             *
+             * Preserve Migration 20 tenant policies.
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_policy p
+                JOIN pg_class c
+                  ON c.oid = p.polrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = schema_name
+                  AND c.relname = 'tenants'
+                  AND p.polname = 'aprm_tenant_select_allow'
+            ) OR NOT EXISTS (
+                SELECT 1
+                FROM pg_policy p
+                JOIN pg_class c
+                  ON c.oid = p.polrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = schema_name
+                  AND c.relname = 'tenants'
+                  AND p.polname = 'aprm_tenant_select_enforce'
+            ) THEN
+
+                RAISE EXCEPTION
+                    'Migration 20 tenant policies are missing';
+
+            END IF;
+
+
+            CREATE POLICY aprm_signed_tenant_context_enforce
+                ON public.tenants
+                AS RESTRICTIVE
+                FOR SELECT
+                USING (
+                    id = NULLIF(
+                        current_setting('app.tenant_id', true),
+                        ''
+                    )::uuid
+                    AND public.aprm_is_valid_tenant_context()
+                );
+
+        END
+        $$;
+        SQL);
+    }
+
+
+    public function down(): void
+    {
+        DB::unprepared(<<<'SQL'
+        DO $$
+        DECLARE
+            r RECORD;
+            schema_name TEXT := current_schema();
+        BEGIN
+
+            IF schema_name IS NULL OR schema_name <> 'public' THEN
+                RAISE EXCEPTION
+                    'Migration 29 rollback must run in public schema';
+            END IF;
+
+
+            /*
+             * Remove only policies created by Migration 29.
+             *
+             * Migration 20 policies remain untouched.
+             */
+
+            FOR r IN
+                SELECT c.relname AS table_name
+                FROM pg_class c
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = schema_name
+                  AND c.relkind IN ('r', 'p')
+                  AND c.relname NOT IN (
+                      'tenants',
+                      'tenant_user_memberships'
+                  )
+                  AND EXISTS (
+                      SELECT 1
+                      FROM pg_attribute a
+                      WHERE a.attrelid = c.oid
+                        AND a.attname = 'tenant_id'
+                        AND a.attnum > 0
+                        AND NOT a.attisdropped
+                  )
+            LOOP
+
+                EXECUTE format(
+                    'DROP POLICY IF EXISTS
+                     aprm_signed_context_enforce
+                     ON %I.%I',
+                    schema_name,
+                    r.table_name
+                );
+
+            END LOOP;
+
+
+            /*
              * Remove signed tenant policy.
              */
 
@@ -401,14 +374,11 @@ return new class extends Migration
 
 
             /*
-             * Step 3:
              * Membership policies are intentionally untouched.
              */
 
-
-        END;
+        END
         $$;
-
         SQL);
     }
 };
