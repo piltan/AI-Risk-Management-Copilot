@@ -19,29 +19,39 @@ class RevokeRolePermissions
         string $targetRoleId,
         array $permissionCodes
     ): int {
-        $permissionCodes = array_values(array_unique($permissionCodes));
-
+        /*
+         * 1. Validate input before normalization.
+         */
         $this->validatePermissionCodes($permissionCodes);
 
-        return DB::transaction(function () use (
+        $permissionCodes = array_values(
+            array_unique($permissionCodes)
+        );
+
+        $connection = DB::connection();
+
+        return $connection->transaction(function () use (
+            $connection,
             $tenantId,
             $actorRoleCode,
             $targetRoleId,
             $permissionCodes
         ) {
             /*
-             * Serialize RBAC changes within this tenant.
-             * Grant and revoke services must use the same lock.
+             * 2. Serialize RBAC changes within this tenant.
+             *
+             * Must use exactly the same lock as GrantRolePermissions.
              */
-            DB::select(
+            $connection->select(
                 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
                 [$tenantId]
             );
 
             /*
-             * 1. Lock and validate actor role.
+             * 3. Lock and validate actor role.
              */
-            $actorRole = DB::table('tenant_roles')
+            $actorRole = $connection
+                ->table('tenant_roles')
                 ->where('tenant_id', $tenantId)
                 ->where('role_code', $actorRoleCode)
                 ->where('is_active', true)
@@ -51,32 +61,44 @@ class RevokeRolePermissions
             abort_unless($actorRole, 403);
 
             /*
-             * 2. Load actor permissions.
+             * 4. Load actor permissions.
              */
-            $actorPermissions = DB::table('role_permissions')
+            $actorPermissions = $connection
+                ->table('role_permissions')
                 ->join(
                     'permissions',
                     'permissions.id',
                     '=',
                     'role_permissions.permission_id'
                 )
-                ->where('role_permissions.tenant_id', $tenantId)
-                ->where('role_permissions.role_id', $actorRole->id)
+                ->where(
+                    'role_permissions.tenant_id',
+                    $tenantId
+                )
+                ->where(
+                    'role_permissions.role_id',
+                    $actorRole->id
+                )
                 ->pluck('permissions.code')
                 ->all();
 
             /*
-             * 3. Verify permission-management authority.
+             * 5. Verify permission-management authority.
              */
             abort_unless(
-                in_array('role.assign_permissions', $actorPermissions, true),
+                in_array(
+                    'role.assign_permissions',
+                    $actorPermissions,
+                    true
+                ),
                 403
             );
 
             /*
-             * 4. Lock target role.
+             * 6. Lock target role.
              */
-            $targetRole = DB::table('tenant_roles')
+            $targetRole = $connection
+                ->table('tenant_roles')
                 ->where('tenant_id', $tenantId)
                 ->where('id', $targetRoleId)
                 ->where('is_active', true)
@@ -86,20 +108,27 @@ class RevokeRolePermissions
             abort_unless($targetRole, 404);
 
             /*
-             * 5. Protect OWNER role.
+             * 7. Protect OWNER role.
              */
             if ($targetRole->role_code === 'OWNER') {
-                abort(403, 'The OWNER role cannot be modified.');
+                abort(
+                    403,
+                    'The OWNER role cannot be modified.'
+                );
             }
 
             /*
-             * 6. Resolve requested permissions.
+             * 8. Resolve requested permissions.
              */
-            $permissions = DB::table('permissions')
+            $permissions = $connection
+                ->table('permissions')
                 ->whereIn('code', $permissionCodes)
                 ->get(['id', 'code']);
 
-            if ($permissions->count() !== count($permissionCodes)) {
+            if (
+                $permissions->count() !==
+                count($permissionCodes)
+            ) {
                 throw ValidationException::withMessages([
                     'permissions' => [
                         'One or more permissions do not exist.',
@@ -108,12 +137,18 @@ class RevokeRolePermissions
             }
 
             /*
-             * 7. Prevent unauthorized permission revocation.
+             * 9. Prevent unauthorized permission revocation.
              *
              * Actor can revoke only permissions it possesses.
              */
             foreach ($permissionCodes as $permissionCode) {
-                if (! in_array($permissionCode, $actorPermissions, true)) {
+                if (
+                    ! in_array(
+                        $permissionCode,
+                        $actorPermissions,
+                        true
+                    )
+                ) {
                     abort(
                         403,
                         'You cannot revoke a permission you do not possess.'
@@ -126,21 +161,31 @@ class RevokeRolePermissions
                 ->all();
 
             /*
-             * 8. Lock existing target assignments.
+             * 10. Lock existing target assignments.
              */
-            $existingAssignments = DB::table('role_permissions')
+            $existingAssignments = $connection
+                ->table('role_permissions')
                 ->where('tenant_id', $tenantId)
                 ->where('role_id', $targetRoleId)
                 ->whereIn('permission_id', $permissionIds)
                 ->lockForUpdate()
-                ->get(['id', 'permission_id']);
+                ->get([
+                    'id',
+                    'permission_id',
+                ]);
 
             if ($existingAssignments->isEmpty()) {
                 return 0;
             }
 
             /*
-             * 9. Protect the last active permission administrator.
+             * 11. Protect the last active permission administrator.
+             *
+             * Another role must:
+             * - Be active.
+             * - Have role.assign_permissions.
+             * - Have at least one active, non-expired membership.
+             * - Belong to an active user.
              */
             $assignPermission = $permissions->firstWhere(
                 'code',
@@ -155,21 +200,78 @@ class RevokeRolePermissions
                     );
 
                 if ($targetHasAssignmentPermission) {
-                    $otherAdminExists = DB::table('tenant_roles')
+                    $otherAdminExists = $connection
+                        ->table('tenant_roles')
                         ->join(
                             'role_permissions',
-                            'role_permissions.role_id',
-                            '=',
-                            'tenant_roles.id'
+                            function ($join) {
+                                $join->on(
+                                    'role_permissions.role_id',
+                                    '=',
+                                    'tenant_roles.id'
+                                )->on(
+                                    'role_permissions.tenant_id',
+                                    '=',
+                                    'tenant_roles.tenant_id'
+                                );
+                            }
                         )
-                        ->where('tenant_roles.tenant_id', $tenantId)
-                        ->where('role_permissions.tenant_id', $tenantId)
+                        ->join(
+                            'tenant_user_memberships',
+                            function ($join) {
+                                $join->on(
+                                    'tenant_user_memberships.tenant_id',
+                                    '=',
+                                    'tenant_roles.tenant_id'
+                                )->on(
+                                    'tenant_user_memberships.role_code',
+                                    '=',
+                                    'tenant_roles.role_code'
+                                );
+                            }
+                        )
+                        ->join(
+                            'users',
+                            'users.id',
+                            '=',
+                            'tenant_user_memberships.user_id'
+                        )
+                        ->where(
+                            'tenant_roles.tenant_id',
+                            $tenantId
+                        )
                         ->where(
                             'role_permissions.permission_id',
                             $assignPermission->id
                         )
-                        ->where('tenant_roles.is_active', true)
-                        ->where('tenant_roles.id', '<>', $targetRoleId)
+                        ->where(
+                            'tenant_roles.is_active',
+                            true
+                        )
+                        ->where(
+                            'tenant_roles.id',
+                            '<>',
+                            $targetRoleId
+                        )
+                        ->where(
+                            'tenant_user_memberships.status',
+                            'ACTIVE'
+                        )
+                        ->where(
+                            'users.is_active',
+                            true
+                        )
+                        ->where(function ($query) {
+                            $query
+                                ->whereNull(
+                                    'tenant_user_memberships.expires_at'
+                                )
+                                ->orWhere(
+                                    'tenant_user_memberships.expires_at',
+                                    '>',
+                                    now()
+                                );
+                        })
                         ->exists();
 
                     abort_unless(
@@ -181,9 +283,10 @@ class RevokeRolePermissions
             }
 
             /*
-             * 10. Delete requested assignments.
+             * 12. Delete requested assignments.
              */
-            return DB::table('role_permissions')
+            return $connection
+                ->table('role_permissions')
                 ->where('tenant_id', $tenantId)
                 ->where('role_id', $targetRoleId)
                 ->whereIn('permission_id', $permissionIds)
@@ -194,12 +297,16 @@ class RevokeRolePermissions
     /**
      * Validate permission code format.
      */
-    private function validatePermissionCodes(array $permissionCodes): void
-    {
-        if (empty($permissionCodes)) {
+    private function validatePermissionCodes(
+        array $permissionCodes
+    ): void {
+        if (
+            empty($permissionCodes) ||
+            count($permissionCodes) > 100
+        ) {
             throw ValidationException::withMessages([
                 'permissions' => [
-                    'At least one permission must be provided.',
+                    'The permissions list must contain between 1 and 100 items.',
                 ],
             ]);
         }
@@ -208,7 +315,7 @@ class RevokeRolePermissions
             if (
                 ! is_string($permissionCode) ||
                 ! preg_match(
-                    '/^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*)+$/',
+                    '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
                     $permissionCode
                 )
             ) {
