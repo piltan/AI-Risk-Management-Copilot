@@ -5,11 +5,16 @@ namespace App\Services\Rbac;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use JsonException;
+use RuntimeException;
 
 class AssignTenantRole
 {
     /**
      * Assign a role to an active tenant member.
+     *
+     * The actual membership update is performed by
+     * the PostgreSQL SECURITY DEFINER function.
      *
      * @return array
      */
@@ -19,206 +24,134 @@ class AssignTenantRole
         string $targetMembershipId,
         string $targetRoleCode
     ): array {
-
+        /*
+         * 1. Validate target role code.
+         */
         if (
-            ! preg_match(
-                '/^[A-Z][A-Z0-9_]{1,49}$/',
+            preg_match(
+                '/\A[A-Z][A-Z0-9_]{1,49}\z/',
                 $targetRoleCode
-            )
+            ) !== 1
         ) {
             throw ValidationException::withMessages([
-                'role_code' => ['Invalid role code.'],
+                'role_code' => [
+                    'Invalid role code.',
+                ],
             ]);
         }
 
-        return DB::transaction(function () use (
-            $tenantId,
-            $actorMembershipId,
-            $targetMembershipId,
-            $targetRoleCode
-        ) {
-
-            /*
-             * 1. Serialize membership and RBAC changes
-             * within this tenant.
-             */
-            DB::select(
-                'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
-                [$tenantId]
+        /*
+         * 2. Protect OWNER assignment.
+         */
+        if ($targetRoleCode === 'OWNER') {
+            abort(
+                403,
+                'The OWNER role cannot be assigned through ordinary membership management.'
             );
+        }
 
-            /*
-             * 2. Lock and validate actor membership.
-             */
-            $actorMembership = DB::table('tenant_user_memberships')
-                ->where('tenant_id', $tenantId)
-                ->where('id', $actorMembershipId)
-                ->where('status', 'ACTIVE')
-                ->where(function ($query) {
-                    $query->whereNull('expires_at')
-                        ->orWhere('expires_at', '>', now());
-                })
-                ->lockForUpdate()
-                ->first();
+        /*
+         * 3. Use the default application connection.
+         *
+         * Must be the same connection used by
+         * EstablishTenantContext.
+         */
+        $connection = DB::connection();
 
-            abort_unless($actorMembership, 403);
+        return $connection->transaction(
+            function () use (
+                $connection,
+                $tenantId,
+                $actorMembershipId,
+                $targetMembershipId,
+                $targetRoleCode
+            ): array {
 
-            /*
-             * 3. Validate actor account.
-             */
-            $actorIsActive = DB::table('users')
-                ->where('id', $actorMembership->user_id)
-                ->where('is_active', true)
-                ->exists();
+                /*
+                 * 4. Call the protected PostgreSQL function.
+                 *
+                 * The function performs:
+                 * - Signed tenant context validation.
+                 * - Actor membership validation.
+                 * - User account validation.
+                 * - user.manage authorization.
+                 * - Target membership validation.
+                 * - Target role validation.
+                 * - Privilege escalation prevention.
+                 * - Last administrator protection.
+                 * - Secure membership update.
+                 *
+                 * Direct UPDATE is intentionally prohibited here.
+                 */
 
-            abort_unless($actorIsActive, 403);
-
-            /*
-             * 4. Resolve actor role.
-             */
-            $actorRole = DB::table('tenant_roles')
-                ->where('tenant_id', $tenantId)
-                ->where('role_code', $actorMembership->role_code)
-                ->where('is_active', true)
-                ->lockForUpdate()
-                ->first();
-
-            abort_unless($actorRole, 403);
-
-            /*
-             * 5. Load actor permissions.
-             */
-            $actorPermissions = DB::table('role_permissions')
-                ->join(
-                    'permissions',
-                    'permissions.id',
-                    '=',
-                    'role_permissions.permission_id'
-                )
-                ->where('role_permissions.tenant_id', $tenantId)
-                ->where('role_permissions.role_id', $actorRole->id)
-                ->pluck('permissions.code')
-                ->all();
-
-            /*
-             * 6. Require user management permission.
-             */
-            abort_unless(
-                in_array('user.manage', $actorPermissions, true),
-                403
-            );
-
-            /*
-             * 7. Protect OWNER assignment.
-             *
-             * Actual tenant ownership has not yet been modeled.
-             * OWNER cannot be assigned through this service.
-             */
-            if ($targetRoleCode === 'OWNER') {
-                abort(
-                    403,
-                    'The OWNER role cannot be assigned through ordinary membership management.'
+                $result = $connection->selectOne(
+                    <<<'SQL'
+                    SELECT public.aprm_assign_tenant_role(
+                        ?::uuid,
+                        ?::uuid,
+                        ?::uuid,
+                        ?::text
+                    ) AS result
+                    SQL,
+                    [
+                        $tenantId,
+                        $actorMembershipId,
+                        $targetMembershipId,
+                        $targetRoleCode,
+                    ]
                 );
+
+                /*
+                 * 5. Validate database response.
+                 */
+                if (
+                    $result === null ||
+                    ! isset($result->result)
+                ) {
+                    throw new RuntimeException(
+                        'Tenant role assignment returned an empty database response.'
+                    );
+                }
+
+                /*
+                 * 6. Decode PostgreSQL JSONB response.
+                 */
+                try {
+                    $data = is_array($result->result)
+                        ? $result->result
+                        : json_decode(
+                            $result->result,
+                            true,
+                            512,
+                            JSON_THROW_ON_ERROR
+                        );
+                } catch (JsonException $exception) {
+                    throw new RuntimeException(
+                        'Invalid JSON response from tenant role assignment function.',
+                        0,
+                        $exception
+                    );
+                }
+
+                /*
+                 * 7. Validate response structure.
+                 */
+                if (
+                    ! is_array($data) ||
+                    ! isset(
+                        $data['membership_id'],
+                        $data['user_id'],
+                        $data['previous_role_code'],
+                        $data['new_role_code']
+                    )
+                ) {
+                    throw new RuntimeException(
+                        'Unexpected tenant role assignment response structure.'
+                    );
+                }
+
+                return $data;
             }
-
-            /*
-             * 8. Lock target role.
-             */
-            $targetRole = DB::table('tenant_roles')
-                ->where('tenant_id', $tenantId)
-                ->where('role_code', $targetRoleCode)
-                ->where('is_active', true)
-                ->lockForUpdate()
-                ->first();
-
-            abort_unless($targetRole, 404);
-
-            /*
-             * 9. Lock target membership.
-             */
-            $targetMembership = DB::table('tenant_user_memberships')
-                ->where('tenant_id', $tenantId)
-                ->where('id', $targetMembershipId)
-                ->where('status', 'ACTIVE')
-                ->where(function ($query) {
-                    $query->whereNull('expires_at')
-                        ->orWhere('expires_at', '>', now());
-                })
-                ->lockForUpdate()
-                ->first();
-
-            abort_unless($targetMembership, 404);
-
-            /*
-             * 10. Validate target account.
-             */
-            $targetIsActive = DB::table('users')
-                ->where('id', $targetMembership->user_id)
-                ->where('is_active', true)
-                ->exists();
-
-            abort_unless($targetIsActive, 422);
-
-            /*
-             * 11. Prevent self-role escalation.
-             */
-            if ($actorMembership->id === $targetMembership->id) {
-                abort(
-                    403,
-                    'You cannot change your own tenant role.'
-                );
-            }
-
-            /*
-             * 12. Load permissions of target role.
-             */
-            $targetPermissions = DB::table('role_permissions')
-                ->join(
-                    'permissions',
-                    'permissions.id',
-                    '=',
-                    'role_permissions.permission_id'
-                )
-                ->where('role_permissions.tenant_id', $tenantId)
-                ->where('role_permissions.role_id', $targetRole->id)
-                ->pluck('permissions.code')
-                ->all();
-
-            /*
-             * 13. Prevent privilege escalation.
-             *
-             * Actor cannot assign a role containing permissions
-             * that the actor does not possess.
-             */
-            $unauthorizedPermissions = array_diff(
-                $targetPermissions,
-                $actorPermissions
-            );
-
-            if (! empty($unauthorizedPermissions)) {
-                abort(
-                    403,
-                    'You cannot assign a role with permissions beyond your own access level.'
-                );
-            }
-
-            /*
-             * 14. Update membership role.
-             */
-            DB::table('tenant_user_memberships')
-                ->where('tenant_id', $tenantId)
-                ->where('id', $targetMembershipId)
-                ->update([
-                    'role_code' => $targetRole->role_code,
-                    'updated_at' => now(),
-                ]);
-
-            return [
-                'membership_id' => $targetMembership->id,
-                'user_id' => $targetMembership->user_id,
-                'previous_role_code' => $targetMembership->role_code,
-                'new_role_code' => $targetRole->role_code,
-            ];
-        });
+        );
     }
 }
