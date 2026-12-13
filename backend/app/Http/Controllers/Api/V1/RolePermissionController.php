@@ -9,6 +9,7 @@ use App\Services\Rbac\RevokeRolePermissions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class RolePermissionController extends Controller
 {
@@ -21,30 +22,32 @@ class RolePermissionController extends Controller
         string $role_id
     ): JsonResponse {
 
-        $trustedTenantId = $request->attributes->get('tenant_id');
-
-        abort_unless(
-            is_string($trustedTenantId) &&
-            hash_equals($trustedTenantId, $tenant_id),
-            403
+        $trustedTenantId = $this->resolveTenantContext(
+            $request,
+            $tenant_id
         );
 
-        $role = DB::table('tenant_roles')
-            ->where('tenant_id', $trustedTenantId)
-            ->where('id', $role_id)
-            ->first();
+        $role = $this->findTenantRole(
+            $trustedTenantId,
+            $role_id
+        );
 
-        abort_unless($role, 404);
-
-        $permissions = DB::table('role_permissions')
+        $permissions = DB::connection()
+            ->table('role_permissions')
             ->join(
                 'permissions',
                 'permissions.id',
                 '=',
                 'role_permissions.permission_id'
             )
-            ->where('role_permissions.tenant_id', $trustedTenantId)
-            ->where('role_permissions.role_id', $role_id)
+            ->where(
+                'role_permissions.tenant_id',
+                $trustedTenantId
+            )
+            ->where(
+                'role_permissions.role_id',
+                $role_id
+            )
             ->orderBy('permissions.module')
             ->orderBy('permissions.code')
             ->get([
@@ -78,21 +81,17 @@ class RolePermissionController extends Controller
         GrantRolePermissions $grantRolePermissions
     ): JsonResponse {
 
-        $trustedTenantId = $request->attributes->get('tenant_id');
-
-        abort_unless(
-            is_string($trustedTenantId) &&
-            hash_equals($trustedTenantId, $tenant_id),
-            403
+        $trustedTenantId = $this->resolveTenantContext(
+            $request,
+            $tenant_id
         );
 
-        $actorRoleCode = $request->attributes->get('tenant_role');
-
-        abort_unless(
-            is_string($actorRoleCode) &&
-            $actorRoleCode !== '',
-            403
+        $this->findTenantRole(
+            $trustedTenantId,
+            $role_id
         );
+
+        $actorRoleCode = $this->resolveActorRole($request);
 
         $validated = $request->validate([
             'permissions' => [
@@ -101,11 +100,13 @@ class RolePermissionController extends Controller
                 'min:1',
                 'max:100',
             ],
+
             'permissions.*' => [
                 'required',
                 'string',
                 'max:100',
-                'distinct',
+                'distinct:strict',
+                Rule::exists('permissions', 'code'),
             ],
         ]);
 
@@ -132,21 +133,17 @@ class RolePermissionController extends Controller
         RevokeRolePermissions $revokeRolePermissions
     ): JsonResponse {
 
-        $trustedTenantId = $request->attributes->get('tenant_id');
-
-        abort_unless(
-            is_string($trustedTenantId) &&
-            hash_equals($trustedTenantId, $tenant_id),
-            403
+        $trustedTenantId = $this->resolveTenantContext(
+            $request,
+            $tenant_id
         );
 
-        $actorRoleCode = $request->attributes->get('tenant_role');
-
-        abort_unless(
-            is_string($actorRoleCode) &&
-            $actorRoleCode !== '',
-            403
+        $this->findTenantRole(
+            $trustedTenantId,
+            $role_id
         );
+
+        $actorRoleCode = $this->resolveActorRole($request);
 
         $validated = $request->validate([
             'permissions' => [
@@ -155,11 +152,13 @@ class RolePermissionController extends Controller
                 'min:1',
                 'max:100',
             ],
+
             'permissions.*' => [
                 'required',
                 'string',
                 'max:100',
-                'distinct',
+                'distinct:strict',
+                Rule::exists('permissions', 'code'),
             ],
         ]);
 
@@ -174,5 +173,72 @@ class RolePermissionController extends Controller
             'message' => 'Permissions revoked successfully.',
             'revoked_count' => $revokedCount,
         ]);
+    }
+
+    /**
+     * Resolve and verify trusted tenant context.
+     */
+    private function resolveTenantContext(
+        Request $request,
+        string $routeTenantId
+    ): string {
+
+        $trustedTenantId = $request->attributes->get(
+            'tenant_id'
+        );
+
+        abort_unless(
+            is_string($trustedTenantId) &&
+            $trustedTenantId !== '' &&
+            strtolower($trustedTenantId) === strtolower($routeTenantId),
+            403,
+            'Tenant context mismatch.'
+        );
+
+        return $trustedTenantId;
+    }
+
+    /**
+     * Find a role belonging to the current tenant.
+     */
+    private function findTenantRole(
+        string $tenantId,
+        string $roleId
+    ): object {
+
+        $role = DB::connection()
+            ->table('tenant_roles')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $roleId)
+            ->first();
+
+        abort_unless(
+            $role !== null,
+            404,
+            'Tenant role not found.'
+        );
+
+        return $role;
+    }
+
+    /**
+     * Resolve the actor role from trusted middleware attributes.
+     */
+    private function resolveActorRole(
+        Request $request
+    ): string {
+
+        $actorRoleCode = $request->attributes->get(
+            'tenant_role'
+        );
+
+        abort_unless(
+            is_string($actorRoleCode) &&
+            $actorRoleCode !== '',
+            403,
+            'Valid tenant role is required.'
+        );
+
+        return $actorRoleCode;
     }
 }
