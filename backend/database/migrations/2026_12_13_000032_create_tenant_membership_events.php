@@ -11,36 +11,59 @@ return new class extends Migration
         DB::unprepared(<<<'SQL'
 
         /*
-         * Prerequisites:
-         * - Migration 18: tenant_user_memberships.
-         * - Migration 28: signed tenant context.
-         * - Migration 31: secure membership management.
-         * - risk_raymand: application database role.
-         * - aprm_rls_validator: NOLOGIN, BYPASSRLS, NOSUPERUSER.
+         * 1. Security preflight
          */
 
         DO $$
+        DECLARE
+            v_app_role_oid oid;
+            v_validator_role_oid oid;
         BEGIN
+            SELECT oid
+            INTO v_app_role_oid
+            FROM pg_roles
+            WHERE rolname = 'risk_raymand'
+              AND rolcanlogin = TRUE
+              AND rolsuper = FALSE
+              AND rolbypassrls = FALSE;
 
-            IF NOT EXISTS (
-                SELECT 1
-                FROM pg_roles
-                WHERE rolname = 'risk_raymand'
-            ) THEN
+            IF v_app_role_oid IS NULL THEN
                 RAISE EXCEPTION
-                    'Database role risk_raymand does not exist';
+                    'Invalid risk_raymand role configuration';
             END IF;
 
-            IF NOT EXISTS (
-                SELECT 1
-                FROM pg_roles
-                WHERE rolname = 'aprm_rls_validator'
-                  AND rolcanlogin = FALSE
-                  AND rolbypassrls = TRUE
-                  AND rolsuper = FALSE
-            ) THEN
+            SELECT oid
+            INTO v_validator_role_oid
+            FROM pg_roles
+            WHERE rolname = 'aprm_rls_validator'
+              AND rolcanlogin = FALSE
+              AND rolbypassrls = TRUE
+              AND rolsuper = FALSE;
+
+            IF v_validator_role_oid IS NULL THEN
                 RAISE EXCEPTION
                     'Invalid aprm_rls_validator configuration';
+            END IF;
+
+            IF EXISTS (
+                WITH RECURSIVE reachable_roles(role_oid) AS (
+                    SELECT m.roleid
+                    FROM pg_auth_members m
+                    WHERE m.member = v_app_role_oid
+
+                    UNION
+
+                    SELECT m.roleid
+                    FROM pg_auth_members m
+                    JOIN reachable_roles r
+                      ON m.member = r.role_oid
+                )
+                SELECT 1
+                FROM reachable_roles
+                WHERE role_oid = v_validator_role_oid
+            ) THEN
+                RAISE EXCEPTION
+                    'risk_raymand must not inherit validator privileges';
             END IF;
 
             IF to_regprocedure(
@@ -52,9 +75,16 @@ return new class extends Migration
 
             IF to_regclass(
                 'public.tenant_user_memberships'
-            ) IS NULL THEN
+            ) IS NULL
+            OR to_regclass(
+                'public.tenants'
+            ) IS NULL
+            OR to_regclass(
+                'public.users'
+            ) IS NULL
+            THEN
                 RAISE EXCEPTION
-                    'tenant_user_memberships table is missing';
+                    'Required membership tables are missing';
             END IF;
 
             IF to_regclass(
@@ -63,13 +93,12 @@ return new class extends Migration
                 RAISE EXCEPTION
                     'tenant_membership_events already exists';
             END IF;
-
         END;
         $$;
 
 
         /*
-         * 1. Create immutable membership event history.
+         * 2. Create membership event history
          */
 
         CREATE TABLE public.tenant_membership_events (
@@ -150,12 +179,11 @@ return new class extends Migration
                         'REVOKED'
                     )
                 )
-
         );
 
 
         /*
-         * 2. Indexes.
+         * 3. Indexes
          */
 
         CREATE INDEX idx_membership_events_tenant_time
@@ -187,7 +215,7 @@ return new class extends Migration
 
 
         /*
-         * 3. Enable and force RLS.
+         * 4. Enable and force RLS
          */
 
         ALTER TABLE public.tenant_membership_events
@@ -198,7 +226,7 @@ return new class extends Migration
 
 
         /*
-         * 4. Tenant-scoped SELECT policy.
+         * 5. Tenant-scoped SELECT policy
          */
 
         CREATE POLICY aprm_membership_events_select
@@ -215,7 +243,7 @@ return new class extends Migration
 
 
         /*
-         * 5. Restrict direct application writes.
+         * 6. Restrict application writes
          */
 
         REVOKE ALL
@@ -232,10 +260,16 @@ return new class extends Migration
 
 
         /*
-         * 6. Minimum privileges for event trigger owner.
+         * 7. Trigger owner privileges
          */
 
         GRANT USAGE ON SCHEMA public
+        TO aprm_rls_validator;
+
+        GRANT SELECT
+        ON TABLE
+            public.users,
+            public.tenant_user_memberships
         TO aprm_rls_validator;
 
         GRANT INSERT
@@ -244,29 +278,26 @@ return new class extends Migration
 
 
         /*
-         * 7. Trigger function.
-         *
-         * Records membership INSERT and relevant UPDATE operations.
+         * 8. Trigger function
          */
 
         CREATE FUNCTION public.aprm_record_membership_event()
         RETURNS trigger
         LANGUAGE plpgsql
         SECURITY DEFINER
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog, pg_temp
         AS $function$
 
         DECLARE
-
             v_actor_user_id uuid;
-            v_context_tenant uuid;
-
+            v_context_user_id uuid;
+            v_context_tenant_id uuid;
             v_event_type text;
 
         BEGIN
 
             /*
-             * Validate signed tenant context.
+             * 8.1. Validate signed tenant context
              */
 
             IF public.aprm_is_valid_tenant_context()
@@ -277,29 +308,80 @@ return new class extends Migration
                     USING ERRCODE = '42501';
             END IF;
 
-
-            v_context_tenant :=
+            v_context_tenant_id :=
                 NULLIF(
                     current_setting('app.tenant_id', TRUE),
                     ''
                 )::uuid;
 
-            IF v_context_tenant IS NULL
-               OR v_context_tenant <> NEW.tenant_id
+            v_context_user_id :=
+                NULLIF(
+                    current_setting('app.user_id', TRUE),
+                    ''
+                )::uuid;
+
+            IF v_context_tenant_id IS NULL
+               OR v_context_user_id IS NULL
             THEN
                 RAISE EXCEPTION
-                    'Membership event tenant context mismatch'
+                    'Membership event context is incomplete'
+                    USING ERRCODE = '42501';
+            END IF;
+
+            IF v_context_tenant_id <> NEW.tenant_id THEN
+                RAISE EXCEPTION
+                    'Membership event tenant mismatch'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * Determine actor.
+             * 8.2. Validate actor account and membership
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.users u
+                WHERE u.id = v_context_user_id
+                  AND u.is_active = TRUE
+            ) THEN
+                RAISE EXCEPTION
+                    'Membership event actor account is inactive'
+                    USING ERRCODE = '42501';
+            END IF;
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.tenant_user_memberships m
+                WHERE m.tenant_id = v_context_tenant_id
+                  AND m.user_id = v_context_user_id
+                  AND m.status = 'ACTIVE'
+                  AND (
+                      m.expires_at IS NULL
+                      OR m.expires_at > CURRENT_TIMESTAMP
+                  )
+            ) THEN
+                RAISE EXCEPTION
+                    'Membership event actor membership is inactive'
+                    USING ERRCODE = '42501';
+            END IF;
+
+
+            /*
+             * 8.3. INSERT: initial invitation
              */
 
             IF TG_OP = 'INSERT' THEN
 
                 v_actor_user_id := NEW.invited_by;
+
+                IF NEW.invited_by IS DISTINCT FROM
+                   v_context_user_id
+                THEN
+                    RAISE EXCEPTION
+                        'Invitation actor does not match signed context'
+                        USING ERRCODE = '42501';
+                END IF;
 
                 IF NEW.status <> 'INVITED' THEN
                     RAISE EXCEPTION
@@ -307,7 +389,11 @@ return new class extends Migration
                         USING ERRCODE = '23514';
                 END IF;
 
-                v_event_type := 'INVITED';
+                IF NEW.invited_at IS NULL THEN
+                    RAISE EXCEPTION
+                        'Invitation timestamp is required'
+                        USING ERRCODE = '23514';
+                END IF;
 
                 INSERT INTO public.tenant_membership_events (
                     id,
@@ -327,7 +413,7 @@ return new class extends Migration
                     NEW.tenant_id,
                     NEW.id,
                     v_actor_user_id,
-                    v_event_type,
+                    'INVITED',
                     NULL,
                     NEW.status,
                     NULL,
@@ -342,117 +428,132 @@ return new class extends Migration
 
 
             /*
-             * UPDATE operation.
+             * 8.4. UPDATE: protect membership identity
              */
 
-            v_actor_user_id :=
-                NULLIF(
-                    current_setting('app.user_id', TRUE),
-                    ''
-                )::uuid;
+            IF TG_OP = 'UPDATE' THEN
 
-            IF v_actor_user_id IS NULL THEN
-                RAISE EXCEPTION
-                    'Membership event actor is missing'
-                    USING ERRCODE = '42501';
+                IF OLD.id IS DISTINCT FROM NEW.id
+                   OR OLD.tenant_id IS DISTINCT FROM NEW.tenant_id
+                   OR OLD.user_id IS DISTINCT FROM NEW.user_id
+                THEN
+                    RAISE EXCEPTION
+                        'Membership identity fields cannot be changed'
+                        USING ERRCODE = '42501';
+                END IF;
+
+                IF OLD.invited_by IS DISTINCT FROM NEW.invited_by
+                   AND NEW.invited_by IS DISTINCT FROM v_context_user_id
+                THEN
+                    RAISE EXCEPTION
+                        'Invalid invitation actor modification'
+                        USING ERRCODE = '42501';
+                END IF;
+
+                v_actor_user_id := v_context_user_id;
+
+
+                /*
+                 * Record status transition
+                 */
+
+                IF OLD.status IS DISTINCT FROM NEW.status THEN
+
+                    CASE NEW.status
+
+                        WHEN 'ACTIVE' THEN
+                            v_event_type := 'ACTIVATED';
+
+                        WHEN 'SUSPENDED' THEN
+                            v_event_type := 'SUSPENDED';
+
+                        WHEN 'REVOKED' THEN
+                            v_event_type := 'REVOKED';
+
+                        WHEN 'INVITED' THEN
+                            v_event_type := 'INVITED';
+
+                        ELSE
+                            RAISE EXCEPTION
+                                'Unsupported membership status transition'
+                                USING ERRCODE = '23514';
+
+                    END CASE;
+
+                    INSERT INTO public.tenant_membership_events (
+                        id,
+                        tenant_id,
+                        membership_id,
+                        actor_user_id,
+                        event_type,
+                        previous_status,
+                        new_status,
+                        previous_role_code,
+                        new_role_code,
+                        occurred_at,
+                        metadata
+                    )
+                    VALUES (
+                        gen_random_uuid(),
+                        NEW.tenant_id,
+                        NEW.id,
+                        v_actor_user_id,
+                        v_event_type,
+                        OLD.status,
+                        NEW.status,
+                        OLD.role_code,
+                        NEW.role_code,
+                        CURRENT_TIMESTAMP,
+                        '{}'::jsonb
+                    );
+
+                END IF;
+
+
+                /*
+                 * Record role transition separately
+                 */
+
+                IF OLD.role_code IS DISTINCT FROM NEW.role_code THEN
+
+                    INSERT INTO public.tenant_membership_events (
+                        id,
+                        tenant_id,
+                        membership_id,
+                        actor_user_id,
+                        event_type,
+                        previous_status,
+                        new_status,
+                        previous_role_code,
+                        new_role_code,
+                        occurred_at,
+                        metadata
+                    )
+                    VALUES (
+                        gen_random_uuid(),
+                        NEW.tenant_id,
+                        NEW.id,
+                        v_actor_user_id,
+                        'ROLE_CHANGED',
+                        OLD.status,
+                        NEW.status,
+                        OLD.role_code,
+                        NEW.role_code,
+                        CURRENT_TIMESTAMP,
+                        '{}'::jsonb
+                    );
+
+                END IF;
+
+                RETURN NEW;
+
             END IF;
 
 
-            /*
-             * Record status transition.
-             */
-
-            IF OLD.status IS DISTINCT FROM NEW.status THEN
-
-                CASE NEW.status
-
-                    WHEN 'ACTIVE' THEN
-                        v_event_type := 'ACTIVATED';
-
-                    WHEN 'SUSPENDED' THEN
-                        v_event_type := 'SUSPENDED';
-
-                    WHEN 'REVOKED' THEN
-                        v_event_type := 'REVOKED';
-
-                    WHEN 'INVITED' THEN
-                        v_event_type := 'INVITED';
-
-                    ELSE
-                        RAISE EXCEPTION
-                            'Unsupported membership status transition'
-                            USING ERRCODE = '23514';
-
-                END CASE;
-
-
-                INSERT INTO public.tenant_membership_events (
-                    id,
-                    tenant_id,
-                    membership_id,
-                    actor_user_id,
-                    event_type,
-                    previous_status,
-                    new_status,
-                    previous_role_code,
-                    new_role_code,
-                    occurred_at,
-                    metadata
-                )
-                VALUES (
-                    gen_random_uuid(),
-                    NEW.tenant_id,
-                    NEW.id,
-                    v_actor_user_id,
-                    v_event_type,
-                    OLD.status,
-                    NEW.status,
-                    OLD.role_code,
-                    NEW.role_code,
-                    CURRENT_TIMESTAMP,
-                    '{}'::jsonb
-                );
-
-            END IF;
-
-
-            /*
-             * Record role transition separately.
-             */
-
-            IF OLD.role_code IS DISTINCT FROM NEW.role_code THEN
-
-                INSERT INTO public.tenant_membership_events (
-                    id,
-                    tenant_id,
-                    membership_id,
-                    actor_user_id,
-                    event_type,
-                    previous_status,
-                    new_status,
-                    previous_role_code,
-                    new_role_code,
-                    occurred_at,
-                    metadata
-                )
-                VALUES (
-                    gen_random_uuid(),
-                    NEW.tenant_id,
-                    NEW.id,
-                    v_actor_user_id,
-                    'ROLE_CHANGED',
-                    OLD.status,
-                    NEW.status,
-                    OLD.role_code,
-                    NEW.role_code,
-                    CURRENT_TIMESTAMP,
-                    '{}'::jsonb
-                );
-
-            END IF;
-
-
-            RETURN NEW;
+            RAISE EXCEPTION
+                'Unsupported trigger operation: %',
+                TG_OP
+                USING ERRCODE = '0A000';
 
         END;
 
@@ -460,12 +561,11 @@ return new class extends Migration
 
 
         /*
-         * 8. Secure trigger function ownership.
+         * 9. Function ownership and execution privileges
          */
 
         ALTER FUNCTION public.aprm_record_membership_event()
         OWNER TO aprm_rls_validator;
-
 
         REVOKE ALL
         ON FUNCTION public.aprm_record_membership_event()
@@ -473,22 +573,17 @@ return new class extends Migration
 
 
         /*
-         * 9. Attach trigger.
+         * 10. Attach AFTER ROW trigger
          */
 
         CREATE TRIGGER trg_record_membership_event
-
         AFTER INSERT OR UPDATE
         ON public.tenant_user_memberships
-
         FOR EACH ROW
-
         EXECUTE FUNCTION public.aprm_record_membership_event();
-
 
         SQL);
     }
-
 
     public function down(): void
     {
@@ -498,19 +593,15 @@ return new class extends Migration
             trg_record_membership_event
         ON public.tenant_user_memberships;
 
-
         DROP FUNCTION IF EXISTS
             public.aprm_record_membership_event();
-
 
         DROP POLICY IF EXISTS
             aprm_membership_events_select
         ON public.tenant_membership_events;
 
-
         DROP TABLE IF EXISTS
             public.tenant_membership_events;
-
 
         SQL);
     }
