@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Rbac\AssignTenantRole;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
 class TenantRoleController extends Controller
 {
@@ -19,20 +20,23 @@ class TenantRoleController extends Controller
         string $membership_id,
         AssignTenantRole $assignTenantRole
     ): JsonResponse {
-
         /*
-         * 1. Validate trusted tenant context.
+         * 1. Resolve trusted tenant context.
          */
-        $trustedTenantId = $request->attributes->get('tenant_id');
+        $trustedTenantId = $request->attributes->get(
+            'tenant_id'
+        );
 
         abort_unless(
             is_string($trustedTenantId) &&
-            hash_equals($trustedTenantId, $tenant_id),
-            403
+            $trustedTenantId !== '' &&
+            strcasecmp($trustedTenantId, $tenant_id) === 0,
+            403,
+            'Tenant context mismatch.'
         );
 
         /*
-         * 2. Get authenticated actor membership.
+         * 2. Resolve authenticated actor membership.
          */
         $actorMembershipId = $request->attributes->get(
             'tenant_membership_id'
@@ -40,12 +44,22 @@ class TenantRoleController extends Controller
 
         abort_unless(
             is_string($actorMembershipId) &&
-            $actorMembershipId !== '',
-            403
+            Str::isUuid($actorMembershipId),
+            403,
+            'Valid actor membership is required.'
         );
 
         /*
-         * 3. Validate requested role code.
+         * 3. Validate target membership identifier.
+         */
+        abort_unless(
+            Str::isUuid($membership_id),
+            404,
+            'Tenant membership not found.'
+        );
+
+        /*
+         * 4. Validate requested role code.
          */
         $validated = $request->validate([
             'role_code' => [
@@ -53,12 +67,19 @@ class TenantRoleController extends Controller
                 'string',
                 'min:2',
                 'max:50',
-                'regex:/^[A-Z][A-Z0-9_]{1,49}$/',
+                'regex:/\A[A-Z][A-Z0-9_]{1,49}\z/',
             ],
         ]);
 
         /*
-         * 4. Execute role assignment.
+         * 5. Execute role assignment.
+         *
+         * The service is responsible for:
+         * - Validating actor membership.
+         * - Validating target membership.
+         * - Validating target role.
+         * - Enforcing authorization rules.
+         * - Performing the controlled database operation.
          */
         $result = $assignTenantRole->assign(
             tenantId: $trustedTenantId,
@@ -68,7 +89,7 @@ class TenantRoleController extends Controller
         );
 
         /*
-         * 5. Return result.
+         * 6. Return result.
          */
         return response()->json([
             'message' => 'Tenant role assigned successfully.',
