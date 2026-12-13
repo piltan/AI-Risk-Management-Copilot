@@ -77,6 +77,22 @@ export const translations = {
             aiDescription: 'تحلیل و پیشنهادهای هوشمند در مراحل بعدی فعال می‌شوند.',
         },
 
+        riskMatrix: {
+            title: 'ماتریس ارزیابی ریسک',
+            description: 'نمایش توزیع ریسک‌ها بر اساس احتمال وقوع و شدت اثر',
+            totalRisks: 'کل ریسک‌ها',
+            matrixTitle: 'ماتریس احتمال و اثر',
+            inherent: 'ریسک ذاتی',
+            residual: 'ریسک باقیمانده',
+            target: 'ریسک هدف',
+            likelihood: 'احتمال وقوع',
+            impact: 'شدت اثر',
+            hint: 'برای مشاهده ریسک‌های هر خانه روی آن کلیک کنید. عدد بزرگ، امتیاز ریسک و عدد کوچک، تعداد ریسک‌ها است.',
+            cellDetails: 'ریسک‌های این خانه',
+            emptyCell: 'در این خانه ریسکی ثبت نشده است.',
+            formula: 'امتیاز ریسک = احتمال وقوع × شدت اثر',
+        },
+        
         riskDetails: {
             description: 'نمای کامل اطلاعات، ارزیابی و برنامه مدیریت ریسک',
             riskInformation: 'اطلاعات ریسک',
@@ -269,6 +285,22 @@ export const translations = {
             aiDescription: 'Intelligent analysis and recommendations will be enabled in subsequent stages.',
         },
 
+        riskMatrix: {
+            title: 'Risk Assessment Matrix',
+            description: 'Risk distribution based on likelihood and impact',
+            totalRisks: 'Total Risks',
+            matrixTitle: 'Likelihood and Impact Matrix',
+            inherent: 'Inherent Risk',
+            residual: 'Residual Risk',
+            target: 'Target Risk',
+            likelihood: 'Likelihood',
+            impact: 'Impact',
+            hint: 'Click a cell to view its risks. The large number is the risk score and the smaller number is the risk count.',
+            cellDetails: 'Risks in this Cell',
+            emptyCell: 'No risks registered in this cell.',
+            formula: 'Risk Score = Likelihood × Impact',
+        },
+        
         riskDetails: {
             description: 'Complete view of risk information, assessment and treatment plan',
             riskInformation: 'Risk Information',
