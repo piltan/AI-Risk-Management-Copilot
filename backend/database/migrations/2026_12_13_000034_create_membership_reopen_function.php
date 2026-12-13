@@ -654,6 +654,27 @@ return new class extends Migration
                 END IF;
 
 
+                /*
+                 * An expired suspended membership
+                 * must be reinvited, not reactivated.
+                 *
+                 * Never extend expiration implicitly.
+                 */
+
+                IF EXISTS (
+                    SELECT 1
+                    FROM public.tenant_user_memberships AS m
+                    WHERE m.id = p_target_membership_id
+                      AND m.tenant_id = p_tenant_id
+                      AND m.expires_at IS NOT NULL
+                      AND m.expires_at <= CURRENT_TIMESTAMP
+                ) THEN
+                    RAISE EXCEPTION
+                        'Expired membership must be reinvited instead of reactivated'
+                        USING ERRCODE = '22023';
+                END IF;
+
+
                 UPDATE public.tenant_user_memberships
 
                 SET
