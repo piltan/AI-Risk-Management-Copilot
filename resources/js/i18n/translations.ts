@@ -12,6 +12,9 @@ export const translations = {
             version: 'نسخه اولیه محصول · 1.0',
         },
 
+        confirmDelete: 'آیا از حذف این ریسک اطمینان دارید؟',
+        empty: 'هیچ ریسکی با این شرایط پیدا نشد.',
+        
         navigation: {
             dashboard: 'داشبورد',
             risks: 'فهرست ریسک‌ها',
@@ -191,6 +194,9 @@ export const translations = {
             version: 'Initial Product Release · 1.0',
         },
 
+        confirmDelete: 'Are you sure you want to delete this risk?',
+        empty: 'No risks found matching these criteria.',
+        
         navigation: {
             dashboard: 'Dashboard',
             risks: 'Risk Register',
