@@ -54,9 +54,6 @@ Route::middleware([
         |--------------------------------------------------------------------------
         | Tenant Context
         |--------------------------------------------------------------------------
-        |
-        | Returns the authenticated user's current tenant context.
-        |
         */
 
         Route::get(
@@ -74,10 +71,6 @@ Route::middleware([
         Route::prefix('roles/{role_id}')
             ->group(function () {
 
-                /*
-                 * View role permissions.
-                 */
-
                 Route::get(
                     '/permissions',
                     [RolePermissionController::class, 'index']
@@ -85,10 +78,6 @@ Route::middleware([
                     ->middleware('tenant.permission:role.view')
                     ->name('tenants.roles.permissions.index');
 
-
-                /*
-                 * Assign permissions to a role.
-                 */
 
                 Route::post(
                     '/permissions',
@@ -99,10 +88,6 @@ Route::middleware([
                     )
                     ->name('tenants.roles.permissions.store');
 
-
-                /*
-                 * Remove permissions from a role.
-                 */
 
                 Route::delete(
                     '/permissions',
@@ -129,6 +114,16 @@ Route::middleware([
             ->group(function () {
 
                 /*
+                 * Invite a user.
+                 */
+
+                Route::post(
+                    '/invitations',
+                    [TenantMembershipController::class, 'invite']
+                )->name('tenants.members.invite');
+
+
+                /*
                  * Assign or change a member's role.
                  */
 
@@ -139,7 +134,27 @@ Route::middleware([
 
 
                 /*
-                 * Revoke a member's membership.
+                 * Activate an invited membership.
+                 */
+
+                Route::post(
+                    '/{membership_id}/activate',
+                    [TenantMembershipController::class, 'activate']
+                )->name('tenants.members.activate');
+
+
+                /*
+                 * Suspend an active membership.
+                 */
+
+                Route::post(
+                    '/{membership_id}/suspend',
+                    [TenantMembershipController::class, 'suspend']
+                )->name('tenants.members.suspend');
+
+
+                /*
+                 * Revoke a membership.
                  */
 
                 Route::delete(
