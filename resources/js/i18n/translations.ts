@@ -2,10 +2,14 @@
 export type AppLocale = 'fa' | 'en'
 
 export const translations = {
+    // ==========================================
+    // Persian
+    // ==========================================
     fa: {
         app: {
             name: 'دستیار هوشمند مدیریت ریسک',
             subtitle: 'سامانه یکپارچه مدیریت ریسک سازمانی',
+            version: 'نسخه اولیه محصول · 1.0',
         },
 
         navigation: {
@@ -16,6 +20,15 @@ export const translations = {
             reports: 'گزارش‌ها',
             users: 'کاربران و دسترسی‌ها',
             settings: 'تنظیمات',
+        },
+
+        workspace: {
+            activeOrganization: 'سازمان فعال',
+            sampleOrganization: 'سازمان نمونه',
+        },
+
+        profile: {
+            systemAdministrator: 'مدیر سیستم',
         },
 
         common: {
@@ -31,23 +44,43 @@ export const translations = {
             language: 'زبان',
             persian: 'فارسی',
             english: 'انگلیسی',
+            back: 'بازگشت',
+            next: 'بعدی',
+            actions: 'عملیات',
+            details: 'جزئیات',
+            filter: 'فیلتر',
+            export: 'خروجی',
         },
 
         dashboard: {
             title: 'داشبورد مدیریتی',
-            totalRisks: 'تعداد کل ریسک‌ها',
+            description: 'نمای کلی وضعیت ریسک‌ها و عملکرد سازمان',
+            addRisk: 'ثبت ریسک جدید',
+            totalRisks: 'کل ریسک‌ها',
+            registeredRisks: 'ریسک‌های ثبت‌شده',
             criticalRisks: 'ریسک‌های بحرانی',
-            highRisks: 'ریسک‌های بالا',
-            mitigatedRisks: 'ریسک‌های کنترل‌شده',
-            recentRisks: 'ریسک‌های اخیر',
-            aiAssistant: 'دستیار هوشمند',
+            immediateAction: 'نیازمند اقدام فوری',
+            openActions: 'اقدامات باز',
+            pendingActions: 'در انتظار پیگیری',
+            effectiveControls: 'کنترل‌های مؤثر',
+            controlEffectiveness: 'اثربخشی کنترل‌ها',
+            importantRisks: 'ریسک‌های مهم',
+            viewAll: 'مشاهده همه',
+            actionStatus: 'وضعیت اقدامات',
+            completed: 'تکمیل‌شده',
+            inProgress: 'در حال اجرا',
+            notStarted: 'شروع‌نشده',
+            aiAssistant: 'دستیار هوشمند ریسک',
+            aiDescription: 'تحلیل و پیشنهادهای هوشمند در مراحل بعدی فعال می‌شوند.',
         },
 
         risk: {
             title: 'مدیریت ریسک',
-            code: 'کد ریسک',
+            code: 'شناسه',
             name: 'عنوان ریسک',
-            category: 'دسته‌بندی',
+            category: 'حوزه',
+            score: 'امتیاز',
+            level: 'سطح ریسک',
             probability: 'احتمال وقوع',
             impact: 'شدت اثر',
             inherent: 'ریسک ذاتی',
@@ -58,11 +91,31 @@ export const translations = {
             treatment: 'برنامه پاسخ به ریسک',
         },
 
+        riskLevels: {
+            critical: 'بحرانی',
+            high: 'زیاد',
+            medium: 'متوسط',
+            low: 'پایین',
+        },
+
+        sampleRisks: {
+            unauthorizedAccess: 'دسترسی غیرمجاز به اطلاعات',
+            informationSecurity: 'امنیت اطلاعات',
+            serviceDisruption: 'اختلال در سرویس‌های حیاتی',
+            businessContinuity: 'تداوم کسب‌وکار',
+            vendorDependency: 'وابستگی به تأمین‌کننده',
+            operational: 'عملیاتی',
+            nonCompliance: 'عدم انطباق با الزامات',
+            compliance: 'تطبیق',
+        },
+
         status: {
             open: 'باز',
             inProgress: 'در حال اقدام',
             closed: 'بسته‌شده',
             accepted: 'پذیرفته‌شده',
+            pending: 'در انتظار',
+            completed: 'تکمیل‌شده',
         },
 
         auth: {
@@ -71,13 +124,25 @@ export const translations = {
             password: 'رمز عبور',
             rememberMe: 'مرا به خاطر بسپار',
             forgotPassword: 'رمز عبور را فراموش کرده‌اید؟',
+            logout: 'خروج',
+        },
+
+        errors: {
+            general: 'خطایی رخ داده است.',
+            required: 'تکمیل این فیلد الزامی است.',
+            unauthorized: 'دسترسی غیرمجاز است.',
+            notFound: 'اطلاعات موردنظر یافت نشد.',
         },
     },
 
+    // ==========================================
+    // English
+    // ==========================================
     en: {
         app: {
             name: 'AI Risk Management Copilot',
             subtitle: 'Integrated Enterprise Risk Management System',
+            version: 'Initial Product Release · 1.0',
         },
 
         navigation: {
@@ -88,6 +153,15 @@ export const translations = {
             reports: 'Reports',
             users: 'Users & Access',
             settings: 'Settings',
+        },
+
+        workspace: {
+            activeOrganization: 'Active Organization',
+            sampleOrganization: 'Sample Organization',
+        },
+
+        profile: {
+            systemAdministrator: 'System Administrator',
         },
 
         common: {
@@ -103,16 +177,34 @@ export const translations = {
             language: 'Language',
             persian: 'Persian',
             english: 'English',
+            back: 'Back',
+            next: 'Next',
+            actions: 'Actions',
+            details: 'Details',
+            filter: 'Filter',
+            export: 'Export',
         },
 
         dashboard: {
             title: 'Management Dashboard',
+            description: 'Overview of organizational risks and performance',
+            addRisk: 'Add New Risk',
             totalRisks: 'Total Risks',
+            registeredRisks: 'Registered Risks',
             criticalRisks: 'Critical Risks',
-            highRisks: 'High Risks',
-            mitigatedRisks: 'Mitigated Risks',
-            recentRisks: 'Recent Risks',
-            aiAssistant: 'AI Assistant',
+            immediateAction: 'Requires Immediate Action',
+            openActions: 'Open Actions',
+            pendingActions: 'Pending Actions',
+            effectiveControls: 'Effective Controls',
+            controlEffectiveness: 'Control Effectiveness',
+            importantRisks: 'Key Risks',
+            viewAll: 'View All',
+            actionStatus: 'Action Status',
+            completed: 'Completed',
+            inProgress: 'In Progress',
+            notStarted: 'Not Started',
+            aiAssistant: 'AI Risk Assistant',
+            aiDescription: 'Intelligent analysis and recommendations will be enabled in subsequent stages.',
         },
 
         risk: {
@@ -120,6 +212,8 @@ export const translations = {
             code: 'Risk ID',
             name: 'Risk Title',
             category: 'Category',
+            score: 'Score',
+            level: 'Risk Level',
             probability: 'Likelihood',
             impact: 'Impact',
             inherent: 'Inherent Risk',
@@ -130,11 +224,31 @@ export const translations = {
             treatment: 'Risk Treatment Plan',
         },
 
+        riskLevels: {
+            critical: 'Critical',
+            high: 'High',
+            medium: 'Medium',
+            low: 'Low',
+        },
+
+        sampleRisks: {
+            unauthorizedAccess: 'Unauthorized Access to Information',
+            informationSecurity: 'Information Security',
+            serviceDisruption: 'Disruption of Critical Services',
+            businessContinuity: 'Business Continuity',
+            vendorDependency: 'Vendor Dependency',
+            operational: 'Operational',
+            nonCompliance: 'Non-compliance with Requirements',
+            compliance: 'Compliance',
+        },
+
         status: {
             open: 'Open',
             inProgress: 'In Progress',
             closed: 'Closed',
             accepted: 'Accepted',
+            pending: 'Pending',
+            completed: 'Completed',
         },
 
         auth: {
@@ -143,6 +257,14 @@ export const translations = {
             password: 'Password',
             rememberMe: 'Remember Me',
             forgotPassword: 'Forgot Password?',
+            logout: 'Sign Out',
+        },
+
+        errors: {
+            general: 'An error occurred.',
+            required: 'This field is required.',
+            unauthorized: 'Unauthorized access.',
+            notFound: 'The requested information was not found.',
         },
     },
 } as const
