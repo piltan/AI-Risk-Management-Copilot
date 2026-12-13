@@ -3,6 +3,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import RiskForm from './RiskForm.vue'
+import RiskDetails from './RiskDetails.vue'
 
 const { t, locale, direction } = useI18n()
 
@@ -135,11 +136,17 @@ const risks = ref<RiskRecord[]>([
 ])
 
 const showForm = ref(false)
+const selectedRiskId = ref<string | null>(null)
 const editingRisk = ref<RiskRecord | null>(null)
 const formKey = ref(0)
+
 const search = ref('')
 const selectedLevel = ref('all')
 const selectedStatus = ref('all')
+
+const selectedRisk = computed(() =>
+    risks.value.find(risk => risk.id === selectedRiskId.value) ?? null
+)
 
 const riskThresholds = {
     low: 4,
@@ -214,6 +221,7 @@ function openCreateForm(): void {
 
 function openEditForm(risk: RiskRecord): void {
     editingRisk.value = { ...risk }
+    selectedRiskId.value = null
     formKey.value++
     showForm.value = true
 }
@@ -221,6 +229,16 @@ function openEditForm(risk: RiskRecord): void {
 function closeForm(): void {
     showForm.value = false
     editingRisk.value = null
+}
+
+function openDetails(risk: RiskRecord): void {
+    showForm.value = false
+    editingRisk.value = null
+    selectedRiskId.value = risk.id
+}
+
+function backToList(): void {
+    selectedRiskId.value = null
 }
 
 function saveRisk(payload: Omit<RiskRecord, 'id'> & { id?: string }): void {
@@ -250,18 +268,45 @@ function saveRisk(payload: Omit<RiskRecord, 'id'> & { id?: string }): void {
     closeForm()
 }
 
+function editSelectedRisk(risk: RiskRecord): void {
+    openEditForm(risk)
+}
+
 function deleteRisk(id: string): void {
     const confirmed = window.confirm(t('riskRegister.confirmDelete'))
 
     if (!confirmed) return
 
     risks.value = risks.value.filter(risk => risk.id !== id)
+
+    if (selectedRiskId.value === id) {
+        selectedRiskId.value = null
+    }
 }
 </script>
 
 <template>
     <section class="risk-register" :dir="direction">
-        <template v-if="!showForm">
+
+        <!-- Risk Details -->
+        <RiskDetails
+            v-if="selectedRisk"
+            :risk="selectedRisk"
+            @back="backToList"
+            @edit="editSelectedRisk"
+        />
+
+        <!-- Risk Form -->
+        <RiskForm
+            v-else-if="showForm"
+            :key="formKey"
+            :initial-data="editingRisk ?? undefined"
+            @save="saveRisk"
+            @cancel="closeForm"
+        />
+
+        <!-- Risk Register -->
+        <template v-else>
             <header class="page-header">
                 <div>
                     <h2>{{ t('riskRegister.title') }}</h2>
@@ -318,9 +363,7 @@ function deleteRisk(id: string): void {
                     />
 
                     <select v-model="selectedLevel">
-                        <option value="all">
-                            {{ t('riskRegister.allLevels') }}
-                        </option>
+                        <option value="all">{{ t('riskRegister.allLevels') }}</option>
                         <option value="critical">{{ t('riskLevels.critical') }}</option>
                         <option value="high">{{ t('riskLevels.high') }}</option>
                         <option value="medium">{{ t('riskLevels.medium') }}</option>
@@ -328,9 +371,7 @@ function deleteRisk(id: string): void {
                     </select>
 
                     <select v-model="selectedStatus">
-                        <option value="all">
-                            {{ t('riskRegister.allStatuses') }}
-                        </option>
+                        <option value="all">{{ t('riskRegister.allStatuses') }}</option>
                         <option value="open">{{ t('status.open') }}</option>
                         <option value="inProgress">{{ t('status.inProgress') }}</option>
                         <option value="closed">{{ t('status.closed') }}</option>
@@ -356,12 +397,31 @@ function deleteRisk(id: string): void {
 
                         <tbody>
                             <tr v-for="risk in filteredRisks" :key="risk.id">
-                                <td class="risk-code">{{ risk.id }}</td>
-                                <td class="risk-title">{{ risk.title }}</td>
+                                <td>
+                                    <button
+                                        type="button"
+                                        class="link-button risk-code"
+                                        @click="openDetails(risk)"
+                                    >
+                                        {{ risk.id }}
+                                    </button>
+                                </td>
+
+                                <td>
+                                    <button
+                                        type="button"
+                                        class="link-button risk-title"
+                                        @click="openDetails(risk)"
+                                    >
+                                        {{ risk.title }}
+                                    </button>
+                                </td>
+
                                 <td>{{ risk.category }}</td>
                                 <td>{{ risk.owner }}</td>
                                 <td>{{ formatNumber(risk.inherentScore) }}</td>
                                 <td>{{ formatNumber(risk.residualScore) }}</td>
+
                                 <td>
                                     <span
                                         class="level-badge"
@@ -370,7 +430,9 @@ function deleteRisk(id: string): void {
                                         {{ levelLabel(risk.residualScore) }}
                                     </span>
                                 </td>
+
                                 <td>{{ statusLabel(risk.status) }}</td>
+
                                 <td>
                                     <div class="row-actions">
                                         <button
@@ -402,14 +464,6 @@ function deleteRisk(id: string): void {
                 </div>
             </section>
         </template>
-
-        <RiskForm
-            v-else
-            :key="formKey"
-            :initial-data="editingRisk ?? undefined"
-            @save="saveRisk"
-            @cancel="closeForm"
-        />
     </section>
 </template>
 
@@ -564,6 +618,14 @@ td {
     color: #475569;
 }
 
+.link-button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+}
+
 .risk-code {
     color: #2563eb;
     font-weight: 700;
@@ -574,6 +636,11 @@ td {
     overflow: hidden;
     color: #1e293b;
     text-overflow: ellipsis;
+}
+
+.risk-title:hover,
+.risk-code:hover {
+    text-decoration: underline;
 }
 
 .level-badge {
