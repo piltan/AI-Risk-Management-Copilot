@@ -10,38 +10,110 @@ return new class extends Migration
     {
         DB::unprepared(<<<'SQL'
 
+        /*
+         * 1. Security preflight
+         */
+
         DO $$
+        DECLARE
+            v_app_role_oid oid;
+            v_validator_role_oid oid;
         BEGIN
-            IF NOT EXISTS (
-                SELECT 1 FROM pg_roles
-                WHERE rolname = 'risk_raymand'
-            ) THEN
-                RAISE EXCEPTION 'Database role risk_raymand does not exist';
+            SELECT oid
+            INTO v_app_role_oid
+            FROM pg_roles
+            WHERE rolname = 'risk_raymand'
+              AND rolcanlogin = TRUE
+              AND rolsuper = FALSE
+              AND rolbypassrls = FALSE;
+
+            IF v_app_role_oid IS NULL THEN
+                RAISE EXCEPTION
+                    'Invalid risk_raymand role configuration';
             END IF;
 
-            IF NOT EXISTS (
-                SELECT 1 FROM pg_roles
-                WHERE rolname = 'aprm_rls_validator'
-                  AND rolcanlogin = FALSE
-                  AND rolbypassrls = TRUE
-                  AND rolsuper = FALSE
+            SELECT oid
+            INTO v_validator_role_oid
+            FROM pg_roles
+            WHERE rolname = 'aprm_rls_validator'
+              AND rolcanlogin = FALSE
+              AND rolbypassrls = TRUE
+              AND rolsuper = FALSE;
+
+            IF v_validator_role_oid IS NULL THEN
+                RAISE EXCEPTION
+                    'Invalid aprm_rls_validator configuration';
+            END IF;
+
+            /*
+             * The application role must not be a direct or
+             * indirect member of the privileged validator role.
+             */
+
+            IF EXISTS (
+                WITH RECURSIVE reachable_roles(role_oid) AS (
+                    SELECT m.roleid
+                    FROM pg_auth_members m
+                    WHERE m.member = v_app_role_oid
+
+                    UNION
+
+                    SELECT m.roleid
+                    FROM pg_auth_members m
+                    JOIN reachable_roles r
+                      ON m.member = r.role_oid
+                )
+                SELECT 1
+                FROM reachable_roles
+                WHERE role_oid = v_validator_role_oid
             ) THEN
-                RAISE EXCEPTION 'Invalid aprm_rls_validator configuration';
+                RAISE EXCEPTION
+                    'risk_raymand must not inherit aprm_rls_validator privileges';
             END IF;
 
             IF to_regprocedure(
                 'public.aprm_is_valid_tenant_context()'
             ) IS NULL THEN
-                RAISE EXCEPTION 'Tenant context validator is missing';
+                RAISE EXCEPTION
+                    'Tenant context validator is missing';
             END IF;
 
             IF to_regprocedure(
                 'public.aprm_manage_tenant_membership(uuid,uuid,uuid,uuid,text,text,timestamptz)'
             ) IS NOT NULL THEN
-                RAISE EXCEPTION 'Membership function already exists';
+                RAISE EXCEPTION
+                    'Membership management function already exists';
+            END IF;
+
+            IF to_regclass(
+                'public.tenant_user_memberships'
+            ) IS NULL
+            OR to_regclass(
+                'public.tenant_roles'
+            ) IS NULL
+            OR to_regclass(
+                'public.role_permissions'
+            ) IS NULL
+            OR to_regclass(
+                'public.permissions'
+            ) IS NULL
+            OR to_regclass(
+                'public.users'
+            ) IS NULL
+            OR to_regclass(
+                'public.aprm_context_secrets'
+            ) IS NULL
+            THEN
+                RAISE EXCEPTION
+                    'One or more required security tables are missing';
             END IF;
         END;
         $$;
+
+
+        /*
+         * 2. Minimum schema privileges
+         */
 
         GRANT USAGE ON SCHEMA public
         TO aprm_rls_validator, risk_raymand;
@@ -76,7 +148,6 @@ return new class extends Migration
 
         GRANT UPDATE (
             status,
-            invited_at,
             joined_at,
             suspended_at,
             revoked_at,
@@ -85,6 +156,10 @@ return new class extends Migration
         ON public.tenant_user_memberships
         TO aprm_rls_validator;
 
+
+        /*
+         * 3. Membership management function
+         */
 
         CREATE FUNCTION public.aprm_manage_tenant_membership(
             p_tenant_id uuid,
@@ -98,7 +173,7 @@ return new class extends Migration
         RETURNS jsonb
         LANGUAGE plpgsql
         SECURITY DEFINER
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog, pg_temp
         AS $function$
 
         DECLARE
@@ -112,26 +187,32 @@ return new class extends Migration
             v_target_user_id uuid;
             v_target_role_code text;
             v_target_role_id uuid;
+            v_target_role_active boolean;
 
             v_membership_id uuid;
+
             v_previous_status text;
             v_new_status text;
 
             v_actor_has_user_manage boolean;
             v_actor_has_role_admin boolean;
-            v_target_is_admin boolean;
+
+            v_target_has_protected_permission boolean;
+
+            v_protected_permission text;
 
         BEGIN
 
             /*
-             * 1. Parameter validation
+             * 3.1. Parameter validation
              */
 
             IF p_tenant_id IS NULL
                OR p_actor_membership_id IS NULL
                OR p_action IS NULL
             THEN
-                RAISE EXCEPTION 'Required parameters are missing'
+                RAISE EXCEPTION
+                    'Required parameters are missing'
                     USING ERRCODE = '22004';
             END IF;
 
@@ -141,57 +222,78 @@ return new class extends Migration
                 'SUSPEND',
                 'REVOKE'
             ) THEN
-                RAISE EXCEPTION 'Unsupported membership action'
+                RAISE EXCEPTION
+                    'Unsupported membership action'
                     USING ERRCODE = '22023';
             END IF;
 
 
             /*
-             * 2. Signed tenant context
+             * 3.2. Validate signed tenant context
              */
 
             IF public.aprm_is_valid_tenant_context()
                IS DISTINCT FROM TRUE
             THEN
-                RAISE EXCEPTION 'Invalid tenant context'
+                RAISE EXCEPTION
+                    'Invalid tenant context'
                     USING ERRCODE = '42501';
             END IF;
 
             v_context_tenant :=
-                NULLIF(current_setting('app.tenant_id', TRUE), '');
+                NULLIF(
+                    current_setting('app.tenant_id', TRUE),
+                    ''
+                );
 
             v_context_user :=
-                NULLIF(current_setting('app.user_id', TRUE), '');
+                NULLIF(
+                    current_setting('app.user_id', TRUE),
+                    ''
+                );
 
             IF v_context_tenant IS NULL
                OR v_context_user IS NULL
             THEN
-                RAISE EXCEPTION 'Tenant context is incomplete'
+                RAISE EXCEPTION
+                    'Tenant context is incomplete'
                     USING ERRCODE = '42501';
             END IF;
 
-            IF v_context_tenant::uuid <> p_tenant_id
-            THEN
-                RAISE EXCEPTION 'Tenant context mismatch'
+            IF v_context_tenant::uuid <> p_tenant_id THEN
+                RAISE EXCEPTION
+                    'Tenant context mismatch'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * 3. Serialize tenant RBAC operations
+             * 3.3. Serialize all tenant RBAC operations
+             *
+             * This lock must also be used by:
+             * - Role permission mutation functions.
+             * - Membership lifecycle functions.
+             * - Other functions changing administrator privileges.
              */
 
             PERFORM pg_advisory_xact_lock(
-                hashtextextended(p_tenant_id::text, 0)
+                hashtextextended(
+                    p_tenant_id::text,
+                    0
+                )
             );
 
 
             /*
-             * 4. Validate actor membership
+             * 3.4. Validate actor membership
              */
 
-            SELECT m.user_id, m.role_code
-            INTO v_actor_user_id, v_actor_role_code
+            SELECT
+                m.user_id,
+                m.role_code
+            INTO
+                v_actor_user_id,
+                v_actor_role_code
             FROM public.tenant_user_memberships AS m
             WHERE m.id = p_actor_membership_id
               AND m.tenant_id = p_tenant_id
@@ -204,9 +306,15 @@ return new class extends Migration
             FOR UPDATE;
 
             IF NOT FOUND THEN
-                RAISE EXCEPTION 'Actor membership is invalid'
+                RAISE EXCEPTION
+                    'Actor membership is invalid'
                     USING ERRCODE = '42501';
             END IF;
+
+
+            /*
+             * 3.5. Validate actor account
+             */
 
             IF NOT EXISTS (
                 SELECT 1
@@ -214,13 +322,14 @@ return new class extends Migration
                 WHERE u.id = v_actor_user_id
                   AND u.is_active = TRUE
             ) THEN
-                RAISE EXCEPTION 'Actor account is inactive'
+                RAISE EXCEPTION
+                    'Actor account is inactive'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * 5. Resolve actor role
+             * 3.6. Resolve actor role
              */
 
             SELECT r.id
@@ -231,20 +340,21 @@ return new class extends Migration
               AND r.is_active = TRUE;
 
             IF NOT FOUND THEN
-                RAISE EXCEPTION 'Actor role is inactive'
+                RAISE EXCEPTION
+                    'Actor role is inactive or missing'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * 6. Resolve actor privileges
+             * 3.7. Resolve actor permissions
              */
 
             SELECT
                 EXISTS (
                     SELECT 1
-                    FROM public.role_permissions rp
-                    JOIN public.permissions p
+                    FROM public.role_permissions AS rp
+                    JOIN public.permissions AS p
                       ON p.id = rp.permission_id
                     WHERE rp.tenant_id = p_tenant_id
                       AND rp.role_id = v_actor_role_id
@@ -252,8 +362,8 @@ return new class extends Migration
                 ),
                 EXISTS (
                     SELECT 1
-                    FROM public.role_permissions rp
-                    JOIN public.permissions p
+                    FROM public.role_permissions AS rp
+                    JOIN public.permissions AS p
                       ON p.id = rp.permission_id
                     WHERE rp.tenant_id = p_tenant_id
                       AND rp.role_id = v_actor_role_id
@@ -264,13 +374,14 @@ return new class extends Migration
                 v_actor_has_role_admin;
 
             IF NOT v_actor_has_user_manage THEN
-                RAISE EXCEPTION 'Actor lacks user.manage permission'
+                RAISE EXCEPTION
+                    'Actor lacks user.manage permission'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * 7. INVITE
+             * 3.8. INVITE
              */
 
             IF p_action = 'INVITE' THEN
@@ -279,62 +390,87 @@ return new class extends Migration
                    OR p_target_membership_id IS NOT NULL
                    OR p_role_code IS NULL
                 THEN
-                    RAISE EXCEPTION 'Invalid invitation parameters'
+                    RAISE EXCEPTION
+                        'Invalid invitation parameters'
                         USING ERRCODE = '22023';
+                END IF;
+
+                IF NOT v_actor_has_role_admin THEN
+                    RAISE EXCEPTION
+                        'Actor lacks role.assign_permissions permission'
+                        USING ERRCODE = '42501';
                 END IF;
 
                 IF p_role_code !~ '^[A-Z][A-Z0-9_]{1,49}$'
                    OR p_role_code = 'OWNER'
                 THEN
-                    RAISE EXCEPTION 'Invalid invitation role'
+                    RAISE EXCEPTION
+                        'Invalid invitation role'
                         USING ERRCODE = '22023';
                 END IF;
 
                 IF p_expires_at IS NOT NULL
                    AND p_expires_at <= CURRENT_TIMESTAMP
                 THEN
-                    RAISE EXCEPTION 'Invitation expiration must be in the future'
-                        USING ERRCODE = '22023';
-                END IF;
-
-                IF NOT EXISTS (
-                    SELECT 1
-                    FROM public.users u
-                    WHERE u.id = p_target_user_id
-                      AND u.is_active = TRUE
-                ) THEN
-                    RAISE EXCEPTION 'Target user does not exist or is inactive'
+                    RAISE EXCEPTION
+                        'Invitation expiration must be in the future'
                         USING ERRCODE = '22023';
                 END IF;
 
                 IF p_target_user_id = v_actor_user_id THEN
-                    RAISE EXCEPTION 'Cannot invite yourself'
+                    RAISE EXCEPTION
+                        'Cannot invite yourself'
                         USING ERRCODE = '42501';
                 END IF;
 
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM public.users AS u
+                    WHERE u.id = p_target_user_id
+                      AND u.is_active = TRUE
+                ) THEN
+                    RAISE EXCEPTION
+                        'Target user does not exist or is inactive'
+                        USING ERRCODE = '22023';
+                END IF;
+
+
+                /*
+                 * Resolve target role.
+                 */
+
                 SELECT r.id
                 INTO v_target_role_id
-                FROM public.tenant_roles r
+                FROM public.tenant_roles AS r
                 WHERE r.tenant_id = p_tenant_id
                   AND r.role_code = p_role_code
                   AND r.is_active = TRUE;
 
                 IF NOT FOUND THEN
-                    RAISE EXCEPTION 'Target role is inactive or missing'
+                    RAISE EXCEPTION
+                        'Target role is inactive or missing'
                         USING ERRCODE = '22023';
                 END IF;
 
+
+                /*
+                 * Prevent privilege escalation.
+                 *
+                 * The actor cannot invite a user into a role
+                 * containing permissions the actor does not have.
+                 */
+
                 IF EXISTS (
                     SELECT 1
-                    FROM public.role_permissions target_rp
-                    JOIN public.permissions target_p
+                    FROM public.role_permissions AS target_rp
+                    JOIN public.permissions AS target_p
                       ON target_p.id = target_rp.permission_id
                     WHERE target_rp.tenant_id = p_tenant_id
                       AND target_rp.role_id = v_target_role_id
                       AND NOT EXISTS (
                           SELECT 1
-                          FROM public.role_permissions actor_rp
-                          JOIN public.permissions actor_p
+                          FROM public.role_permissions AS actor_rp
+                          JOIN public.permissions AS actor_p
                             ON actor_p.id = actor_rp.permission_id
                           WHERE actor_rp.tenant_id = p_tenant_id
                             AND actor_rp.role_id = v_actor_role_id
@@ -346,9 +482,15 @@ return new class extends Migration
                         USING ERRCODE = '42501';
                 END IF;
 
+
+                /*
+                 * Migration 18 enforces one membership row
+                 * per tenant and user.
+                 */
+
                 IF EXISTS (
                     SELECT 1
-                    FROM public.tenant_user_memberships m
+                    FROM public.tenant_user_memberships AS m
                     WHERE m.tenant_id = p_tenant_id
                       AND m.user_id = p_target_user_id
                 ) THEN
@@ -356,6 +498,11 @@ return new class extends Migration
                         'Membership already exists for this user and tenant'
                         USING ERRCODE = '23505';
                 END IF;
+
+
+                /*
+                 * Create invitation.
+                 */
 
                 v_membership_id := gen_random_uuid();
 
@@ -395,7 +542,7 @@ return new class extends Migration
 
 
             /*
-             * 8. Validate target operation parameters
+             * 3.9. Validate non-invitation parameters
              */
 
             IF p_target_membership_id IS NULL
@@ -403,65 +550,74 @@ return new class extends Migration
                OR p_role_code IS NOT NULL
                OR p_expires_at IS NOT NULL
             THEN
-                RAISE EXCEPTION 'Invalid membership operation parameters'
+                RAISE EXCEPTION
+                    'Invalid membership operation parameters'
                     USING ERRCODE = '22023';
             END IF;
 
 
             /*
-             * 9. Lock target membership
+             * 3.10. Lock target membership
              */
 
-            SELECT m.user_id, m.role_code, m.status
+            SELECT
+                m.user_id,
+                m.role_code,
+                m.status
             INTO
                 v_target_user_id,
                 v_target_role_code,
                 v_previous_status
-            FROM public.tenant_user_memberships m
+            FROM public.tenant_user_memberships AS m
             WHERE m.id = p_target_membership_id
               AND m.tenant_id = p_tenant_id
             FOR UPDATE;
 
             IF NOT FOUND THEN
-                RAISE EXCEPTION 'Target membership does not exist'
+                RAISE EXCEPTION
+                    'Target membership does not exist'
                     USING ERRCODE = 'P0002';
             END IF;
 
             IF v_target_user_id = v_actor_user_id THEN
-                RAISE EXCEPTION 'Cannot manage your own membership'
-                    USING ERRCODE = '42501';
-            END IF;
-
-            IF NOT EXISTS (
-                SELECT 1
-                FROM public.users u
-                WHERE u.id = v_target_user_id
-                  AND u.is_active = TRUE
-            ) THEN
-                RAISE EXCEPTION 'Target user is inactive'
+                RAISE EXCEPTION
+                    'Cannot manage your own membership'
                     USING ERRCODE = '42501';
             END IF;
 
             IF v_target_role_code = 'OWNER' THEN
-                RAISE EXCEPTION 'OWNER membership cannot be managed here'
+                RAISE EXCEPTION
+                    'OWNER membership cannot be managed here'
                     USING ERRCODE = '42501';
             END IF;
 
 
             /*
-             * 10. Resolve target role
+             * 3.11. Resolve target role
+             *
+             * Resolve even inactive roles so that permission
+             * checks are not silently bypassed.
              */
 
-            SELECT r.id
-            INTO v_target_role_id
-            FROM public.tenant_roles r
+            SELECT
+                r.id,
+                r.is_active
+            INTO
+                v_target_role_id,
+                v_target_role_active
+            FROM public.tenant_roles AS r
             WHERE r.tenant_id = p_tenant_id
-              AND r.role_code = v_target_role_code
-              AND r.is_active = TRUE;
+              AND r.role_code = v_target_role_code;
+
+            IF NOT FOUND THEN
+                RAISE EXCEPTION
+                    'Target membership role does not exist'
+                    USING ERRCODE = '42501';
+            END IF;
 
 
             /*
-             * 11. Validate state transitions
+             * 3.12. Validate state transitions
              */
 
             CASE p_action
@@ -474,38 +630,57 @@ return new class extends Migration
                             USING ERRCODE = '22023';
                     END IF;
 
+                    IF NOT v_actor_has_role_admin THEN
+                        RAISE EXCEPTION
+                            'Actor lacks role.assign_permissions permission'
+                            USING ERRCODE = '42501';
+                    END IF;
+
+                    IF NOT v_target_role_active THEN
+                        RAISE EXCEPTION
+                            'Target role is inactive'
+                            USING ERRCODE = '42501';
+                    END IF;
+
                     IF EXISTS (
                         SELECT 1
-                        FROM public.tenant_user_memberships m
+                        FROM public.tenant_user_memberships AS m
                         WHERE m.id = p_target_membership_id
                           AND m.expires_at IS NOT NULL
                           AND m.expires_at <= CURRENT_TIMESTAMP
                     ) THEN
-                        RAISE EXCEPTION 'Invitation has expired'
+                        RAISE EXCEPTION
+                            'Invitation has expired'
                             USING ERRCODE = '22023';
                     END IF;
 
-                    IF v_target_role_id IS NULL THEN
+                    IF NOT EXISTS (
+                        SELECT 1
+                        FROM public.users AS u
+                        WHERE u.id = v_target_user_id
+                          AND u.is_active = TRUE
+                    ) THEN
                         RAISE EXCEPTION
-                            'Target role is inactive or missing'
+                            'Target user is inactive'
                             USING ERRCODE = '42501';
                     END IF;
 
+
                     /*
-                     * Recheck target role privileges at activation.
+                     * Recheck target role permissions at activation.
                      */
 
                     IF EXISTS (
                         SELECT 1
-                        FROM public.role_permissions target_rp
-                        JOIN public.permissions target_p
+                        FROM public.role_permissions AS target_rp
+                        JOIN public.permissions AS target_p
                           ON target_p.id = target_rp.permission_id
                         WHERE target_rp.tenant_id = p_tenant_id
                           AND target_rp.role_id = v_target_role_id
                           AND NOT EXISTS (
                               SELECT 1
-                              FROM public.role_permissions actor_rp
-                              JOIN public.permissions actor_p
+                              FROM public.role_permissions AS actor_rp
+                              JOIN public.permissions AS actor_p
                                 ON actor_p.id = actor_rp.permission_id
                               WHERE actor_rp.tenant_id = p_tenant_id
                                 AND actor_rp.role_id = v_actor_role_id
@@ -549,66 +724,75 @@ return new class extends Migration
 
 
             /*
-             * 12. Last administrator protection
+             * 3.13. Protect each critical administrative permission
+             *
+             * The last active holder of user.manage or
+             * role.assign_permissions cannot be suspended
+             * or revoked.
              */
-
-            v_target_is_admin := FALSE;
-
-            IF v_target_role_id IS NOT NULL THEN
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM public.role_permissions rp
-                    JOIN public.permissions p
-                      ON p.id = rp.permission_id
-                    WHERE rp.tenant_id = p_tenant_id
-                      AND rp.role_id = v_target_role_id
-                      AND p.code IN (
-                          'user.manage',
-                          'role.assign_permissions'
-                      )
-                )
-                INTO v_target_is_admin;
-            END IF;
 
             IF v_previous_status = 'ACTIVE'
                AND p_action IN ('SUSPEND', 'REVOKE')
-               AND v_target_is_admin
-               AND NOT EXISTS (
-                    SELECT 1
-                    FROM public.tenant_user_memberships other_m
-                    JOIN public.users other_u
-                      ON other_u.id = other_m.user_id
-                    JOIN public.tenant_roles other_r
-                      ON other_r.tenant_id = other_m.tenant_id
-                     AND other_r.role_code = other_m.role_code
-                    JOIN public.role_permissions other_rp
-                      ON other_rp.tenant_id = other_r.tenant_id
-                     AND other_rp.role_id = other_r.id
-                    JOIN public.permissions other_p
-                      ON other_p.id = other_rp.permission_id
-                    WHERE other_m.tenant_id = p_tenant_id
-                      AND other_m.id <> p_target_membership_id
-                      AND other_m.status = 'ACTIVE'
-                      AND (
-                          other_m.expires_at IS NULL
-                          OR other_m.expires_at > CURRENT_TIMESTAMP
-                      )
-                      AND other_u.is_active = TRUE
-                      AND other_r.is_active = TRUE
-                      AND other_p.code IN (
-                          'user.manage',
-                          'role.assign_permissions'
-                      )
-               )
+               AND v_target_role_active
             THEN
-                RAISE EXCEPTION
-                    'Cannot suspend or revoke the last active administrator'
-                    USING ERRCODE = '42501';
+
+                FOREACH v_protected_permission IN ARRAY ARRAY[
+                    'user.manage',
+                    'role.assign_permissions'
+                ]
+                LOOP
+
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM public.role_permissions AS rp
+                        JOIN public.permissions AS p
+                          ON p.id = rp.permission_id
+                        WHERE rp.tenant_id = p_tenant_id
+                          AND rp.role_id = v_target_role_id
+                          AND p.code = v_protected_permission
+                    )
+                    INTO v_target_has_protected_permission;
+
+
+                    IF v_target_has_protected_permission
+                       AND NOT EXISTS (
+                            SELECT 1
+                            FROM public.tenant_user_memberships AS other_m
+                            JOIN public.users AS other_u
+                              ON other_u.id = other_m.user_id
+                            JOIN public.tenant_roles AS other_r
+                              ON other_r.tenant_id = other_m.tenant_id
+                             AND other_r.role_code = other_m.role_code
+                            JOIN public.role_permissions AS other_rp
+                              ON other_rp.tenant_id = other_r.tenant_id
+                             AND other_rp.role_id = other_r.id
+                            JOIN public.permissions AS other_p
+                              ON other_p.id = other_rp.permission_id
+                            WHERE other_m.tenant_id = p_tenant_id
+                              AND other_m.id <> p_target_membership_id
+                              AND other_m.status = 'ACTIVE'
+                              AND (
+                                  other_m.expires_at IS NULL
+                                  OR other_m.expires_at > CURRENT_TIMESTAMP
+                              )
+                              AND other_u.is_active = TRUE
+                              AND other_r.is_active = TRUE
+                              AND other_p.code = v_protected_permission
+                       )
+                    THEN
+                        RAISE EXCEPTION
+                            'Cannot remove the last active holder of permission: %',
+                            v_protected_permission
+                            USING ERRCODE = '42501';
+                    END IF;
+
+                END LOOP;
+
             END IF;
 
 
             /*
-             * 13. Apply transition
+             * 3.14. Apply membership state transition
              */
 
             UPDATE public.tenant_user_memberships
@@ -639,13 +823,14 @@ return new class extends Migration
               AND tenant_id = p_tenant_id;
 
             IF NOT FOUND THEN
-                RAISE EXCEPTION 'Membership state update failed'
+                RAISE EXCEPTION
+                    'Membership state update failed'
                     USING ERRCODE = '40001';
             END IF;
 
 
             /*
-             * 14. Return result
+             * 3.15. Return operation result
              */
 
             RETURN jsonb_build_object(
@@ -661,22 +846,44 @@ return new class extends Migration
         $function$;
 
 
+        /*
+         * 4. Function ownership and execution privileges
+         */
+
         ALTER FUNCTION public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         )
         OWNER TO aprm_rls_validator;
 
 
         REVOKE ALL
         ON FUNCTION public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         )
         FROM PUBLIC;
 
 
         GRANT EXECUTE
         ON FUNCTION public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         )
         TO risk_raymand;
 
@@ -689,19 +896,37 @@ return new class extends Migration
 
         REVOKE ALL
         ON FUNCTION public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         )
         FROM PUBLIC;
 
         REVOKE EXECUTE
         ON FUNCTION public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         )
         FROM risk_raymand;
 
         DROP FUNCTION IF EXISTS
         public.aprm_manage_tenant_membership(
-            uuid, uuid, uuid, uuid, text, text, timestamptz
+            uuid,
+            uuid,
+            uuid,
+            uuid,
+            text,
+            text,
+            timestamptz
         );
 
         SQL);
