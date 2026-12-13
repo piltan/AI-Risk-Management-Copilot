@@ -5,23 +5,42 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 
+use App\Http\Middleware\EstablishTenantContext;
+use App\Http\Middleware\EnsureTenantPermission;
+
 return Application::configure(basePath: dirname(__DIR__))
+
     ->withRouting(
         api: __DIR__.'/../routes/api.php',
         health: '/up',
     )
+
     ->withMiddleware(function (Middleware $middleware): void {
 
-        $middleware->alias([
-            'tenant.context' =>
-                \App\Http\Middleware\EstablishTenantContext::class,
+        /*
+         * Tenant Security Middleware Aliases
+         */
 
+        $middleware->alias([
+
+            /*
+             * Establish and validate signed tenant context.
+             */
+            'tenant.context' =>
+                EstablishTenantContext::class,
+
+            /*
+             * Enforce tenant-specific RBAC permissions.
+             */
             'tenant.permission' =>
-                \App\Http\Middleware\EnsureTenantPermission::class,
+                EnsureTenantPermission::class,
+
         ]);
 
     })
+
     ->withExceptions(function (Exceptions $exceptions): void {
         //
     })
+
     ->create();
