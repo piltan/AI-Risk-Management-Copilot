@@ -10,6 +10,10 @@ return new class extends Migration
     {
         DB::unprepared(<<<'SQL'
 
+        /*
+         * 1. Security preflight.
+         */
+
         DO $$
         BEGIN
 
@@ -17,9 +21,12 @@ return new class extends Migration
                 SELECT 1
                 FROM pg_roles
                 WHERE rolname = 'risk_raymand'
+                  AND rolcanlogin = TRUE
+                  AND rolbypassrls = FALSE
+                  AND rolsuper = FALSE
             ) THEN
                 RAISE EXCEPTION
-                    'Database role risk_raymand does not exist';
+                    'Invalid risk_raymand role configuration';
             END IF;
 
             IF NOT EXISTS (
@@ -32,6 +39,20 @@ return new class extends Migration
             ) THEN
                 RAISE EXCEPTION
                     'Invalid aprm_rls_validator configuration';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1
+                FROM pg_auth_members AS am
+                JOIN pg_roles AS granted_role
+                  ON granted_role.oid = am.roleid
+                JOIN pg_roles AS member_role
+                  ON member_role.oid = am.member
+                WHERE granted_role.rolname = 'aprm_rls_validator'
+                  AND member_role.rolname = 'risk_raymand'
+            ) THEN
+                RAISE EXCEPTION
+                    'risk_raymand must not inherit aprm_rls_validator';
             END IF;
 
             IF to_regprocedure(
@@ -48,6 +69,32 @@ return new class extends Migration
                     'Membership event trigger function is missing';
             END IF;
 
+            IF to_regclass(
+                'public.tenant_user_memberships'
+            ) IS NULL
+            OR to_regclass(
+                'public.tenant_membership_events'
+            ) IS NULL
+            OR to_regclass(
+                'public.tenant_roles'
+            ) IS NULL
+            OR to_regclass(
+                'public.role_permissions'
+            ) IS NULL
+            OR to_regclass(
+                'public.permissions'
+            ) IS NULL
+            OR to_regclass(
+                'public.users'
+            ) IS NULL
+            OR to_regclass(
+                'public.aprm_context_secrets'
+            ) IS NULL
+            THEN
+                RAISE EXCEPTION
+                    'One or more required tables are missing';
+            END IF;
+
             IF to_regprocedure(
                 'public.aprm_reopen_tenant_membership(uuid,uuid,uuid,text,text,timestamptz)'
             ) IS NOT NULL THEN
@@ -60,7 +107,7 @@ return new class extends Migration
 
 
         /*
-         * Function owner permissions.
+         * 2. Minimum function-owner privileges.
          */
 
         GRANT USAGE ON SCHEMA public
@@ -100,11 +147,7 @@ return new class extends Migration
 
 
         /*
-         * Secure membership reopening function.
-         *
-         * Actions:
-         * REINVITE
-         * REACTIVATE
+         * 3. Secure membership reopening function.
          */
 
         CREATE FUNCTION public.aprm_reopen_tenant_membership(
@@ -134,10 +177,11 @@ return new class extends Migration
             v_target_role_code text;
             v_target_role_id uuid;
 
+            v_previous_role_code text;
             v_previous_status text;
-            v_new_status text;
 
             v_actor_has_user_manage boolean;
+            v_actor_has_role_assign_permissions boolean;
 
             v_invited_at timestamptz;
 
@@ -259,6 +303,7 @@ return new class extends Migration
              */
 
             SELECT r.id
+
             INTO v_actor_role_id
 
             FROM public.tenant_roles AS r
@@ -275,25 +320,32 @@ return new class extends Migration
 
 
             /*
-             * 6. Validate user.manage permission.
+             * 6. Validate actor permissions.
              */
 
-            SELECT EXISTS (
+            SELECT
+                COALESCE(
+                    bool_or(p.code = 'user.manage'),
+                    FALSE
+                ),
+                COALESCE(
+                    bool_or(
+                        p.code = 'role.assign_permissions'
+                    ),
+                    FALSE
+                )
 
-                SELECT 1
+            INTO
+                v_actor_has_user_manage,
+                v_actor_has_role_assign_permissions
 
-                FROM public.role_permissions AS rp
+            FROM public.role_permissions AS rp
 
-                INNER JOIN public.permissions AS p
-                    ON p.id = rp.permission_id
+            INNER JOIN public.permissions AS p
+                ON p.id = rp.permission_id
 
-                WHERE rp.tenant_id = p_tenant_id
-                  AND rp.role_id = v_actor_role_id
-                  AND p.code = 'user.manage'
-
-            )
-
-            INTO v_actor_has_user_manage;
+            WHERE rp.tenant_id = p_tenant_id
+              AND rp.role_id = v_actor_role_id;
 
             IF NOT v_actor_has_user_manage THEN
                 RAISE EXCEPTION
@@ -313,7 +365,7 @@ return new class extends Migration
 
             INTO
                 v_target_user_id,
-                v_target_role_code,
+                v_previous_role_code,
                 v_previous_status
 
             FROM public.tenant_user_memberships AS m
@@ -346,7 +398,7 @@ return new class extends Migration
                     USING ERRCODE = '42501';
             END IF;
 
-            IF v_target_role_code = 'OWNER' THEN
+            IF v_previous_role_code = 'OWNER' THEN
                 RAISE EXCEPTION
                     'OWNER membership cannot be reopened here'
                     USING ERRCODE = '42501';
@@ -354,7 +406,7 @@ return new class extends Migration
 
 
             /*
-             * 8. Resolve and validate target role.
+             * 8. Resolve target role.
              */
 
             IF p_action = 'REINVITE' THEN
@@ -365,6 +417,14 @@ return new class extends Migration
                 THEN
                     RAISE EXCEPTION
                         'Invalid reinvitation role'
+                        USING ERRCODE = '22023';
+                END IF;
+
+                IF p_expires_at IS NULL
+                   OR p_expires_at <= CURRENT_TIMESTAMP
+                THEN
+                    RAISE EXCEPTION
+                        'Reinvitation expiration must be in the future'
                         USING ERRCODE = '22023';
                 END IF;
 
@@ -379,6 +439,8 @@ return new class extends Migration
                         'Invalid reactivation parameters'
                         USING ERRCODE = '22023';
                 END IF;
+
+                v_target_role_code := v_previous_role_code;
 
             END IF;
 
@@ -401,7 +463,23 @@ return new class extends Migration
 
 
             /*
-             * 9. Prevent privilege escalation.
+             * 9. Require role assignment permission
+             *    when the role actually changes.
+             */
+
+            IF p_action = 'REINVITE'
+               AND v_previous_role_code
+                   IS DISTINCT FROM v_target_role_code
+               AND NOT v_actor_has_role_assign_permissions
+            THEN
+                RAISE EXCEPTION
+                    'Actor lacks role.assign_permissions permission'
+                    USING ERRCODE = '42501';
+            END IF;
+
+
+            /*
+             * 10. Prevent privilege escalation.
              *
              * Actor must possess every permission
              * assigned to the target role.
@@ -442,7 +520,7 @@ return new class extends Migration
 
 
             /*
-             * 10. REINVITE.
+             * 11. REINVITE.
              */
 
             IF p_action = 'REINVITE' THEN
@@ -452,12 +530,13 @@ return new class extends Migration
 
                 ELSIF v_previous_status = 'INVITED' THEN
 
-                    IF EXISTS (
+                    IF NOT EXISTS (
                         SELECT 1
                         FROM public.tenant_user_memberships AS m
                         WHERE m.id = p_target_membership_id
+                          AND m.tenant_id = p_tenant_id
                           AND m.expires_at IS NOT NULL
-                          AND m.expires_at > CURRENT_TIMESTAMP
+                          AND m.expires_at <= CURRENT_TIMESTAMP
                     ) THEN
                         RAISE EXCEPTION
                             'Invitation has not expired'
@@ -470,15 +549,6 @@ return new class extends Migration
                         'Only revoked or expired invitations can be reinvited'
                         USING ERRCODE = '22023';
 
-                END IF;
-
-
-                IF p_expires_at IS NOT NULL
-                   AND p_expires_at <= CURRENT_TIMESTAMP
-                THEN
-                    RAISE EXCEPTION
-                        'Invitation expiration must be in the future'
-                        USING ERRCODE = '22023';
                 END IF;
 
 
@@ -509,14 +579,13 @@ return new class extends Migration
 
 
                 /*
-                 * For an expired INVITED -> INVITED update,
-                 * the status does not change. Therefore
-                 * the trigger cannot detect the reinvitation.
+                 * For expired INVITED -> INVITED,
+                 * status does not change.
                  *
-                 * Record it explicitly in this case.
+                 * The trigger cannot record REINVITED
+                 * through a status transition.
                  *
-                 * REVOKED -> INVITED is already recorded
-                 * automatically by the membership trigger.
+                 * Record the event explicitly.
                  */
 
                 IF v_previous_status = 'INVITED' THEN
@@ -542,7 +611,7 @@ return new class extends Migration
                         'REINVITED',
                         'INVITED',
                         'INVITED',
-                        NULL,
+                        v_previous_role_code,
                         v_target_role_code,
                         CURRENT_TIMESTAMP,
                         jsonb_build_object(
@@ -573,7 +642,7 @@ return new class extends Migration
 
 
             /*
-             * 11. REACTIVATE.
+             * 12. REACTIVATE.
              */
 
             IF p_action = 'REACTIVATE' THEN
@@ -631,7 +700,7 @@ return new class extends Migration
 
 
         /*
-         * 12. Function ownership.
+         * 13. Function ownership.
          */
 
         ALTER FUNCTION public.aprm_reopen_tenant_membership(
@@ -646,7 +715,7 @@ return new class extends Migration
 
 
         /*
-         * 13. Restrict execution.
+         * 14. Restrict function execution.
          */
 
         REVOKE ALL
@@ -659,7 +728,6 @@ return new class extends Migration
             timestamptz
         )
         FROM PUBLIC;
-
 
         GRANT EXECUTE
         ON FUNCTION public.aprm_reopen_tenant_membership(
