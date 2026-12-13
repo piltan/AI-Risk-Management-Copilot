@@ -16,12 +16,14 @@ return new class extends Migration
 
         DO $$
         BEGIN
+
             IF to_regclass(
                 'public.tenant_membership_events'
             ) IS NULL THEN
                 RAISE EXCEPTION
                     'tenant_membership_events table is missing';
             END IF;
+
 
             IF to_regclass(
                 'public.tenant_user_memberships'
@@ -30,12 +32,14 @@ return new class extends Migration
                     'tenant_user_memberships table is missing';
             END IF;
 
+
             IF to_regclass(
                 'public.users'
             ) IS NULL THEN
                 RAISE EXCEPTION
                     'users table is missing';
             END IF;
+
 
             IF NOT EXISTS (
                 SELECT 1
@@ -48,6 +52,7 @@ return new class extends Migration
                     'users.is_active column is missing';
             END IF;
 
+
             IF to_regprocedure(
                 'public.aprm_is_valid_tenant_context()'
             ) IS NULL THEN
@@ -55,12 +60,14 @@ return new class extends Migration
                     'Tenant context validator is missing';
             END IF;
 
+
             IF to_regprocedure(
                 'public.aprm_record_membership_event()'
             ) IS NULL THEN
                 RAISE EXCEPTION
                     'Membership event trigger function is missing';
             END IF;
+
 
             IF NOT EXISTS (
                 SELECT 1
@@ -74,6 +81,7 @@ return new class extends Migration
                     'Invalid aprm_rls_validator role configuration';
             END IF;
 
+
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_roles
@@ -86,47 +94,101 @@ return new class extends Migration
                     'Invalid risk_raymand role configuration';
             END IF;
 
-            IF EXISTS (
-                SELECT 1
-                FROM pg_auth_members am
-                JOIN pg_roles granted_role
-                    ON granted_role.oid = am.roleid
-                JOIN pg_roles member_role
-                    ON member_role.oid = am.member
-                WHERE granted_role.rolname = 'aprm_rls_validator'
-                  AND member_role.rolname = 'risk_raymand'
-            ) THEN
-                RAISE EXCEPTION
-                    'risk_raymand must not be a member of aprm_rls_validator';
-            END IF;
 
             /*
-             * Ensure an active INSERT/UPDATE trigger exists.
+             * Prevent direct or indirect validator membership.
+             */
+
+            IF EXISTS (
+
+                WITH RECURSIVE role_membership AS (
+
+                    SELECT
+                        am.member,
+                        am.roleid,
+                        ARRAY[
+                            am.member,
+                            am.roleid
+                        ]::oid[] AS role_path
+
+                    FROM pg_auth_members am
+
+                    UNION ALL
+
+                    SELECT
+                        rm.member,
+                        am.roleid,
+                        rm.role_path || am.roleid
+
+                    FROM role_membership rm
+
+                    JOIN pg_auth_members am
+                        ON am.member = rm.roleid
+
+                    WHERE NOT am.roleid = ANY(rm.role_path)
+                )
+
+                SELECT 1
+
+                FROM role_membership rm
+
+                JOIN pg_roles member_role
+                    ON member_role.oid = rm.member
+
+                JOIN pg_roles granted_role
+                    ON granted_role.oid = rm.roleid
+
+                WHERE member_role.rolname = 'risk_raymand'
+                  AND granted_role.rolname = 'aprm_rls_validator'
+
+            ) THEN
+
+                RAISE EXCEPTION
+                    'risk_raymand must not have direct or indirect validator membership';
+
+            END IF;
+
+
+            /*
+             * Verify active INSERT/UPDATE trigger.
              */
 
             IF NOT EXISTS (
+
                 SELECT 1
+
                 FROM pg_trigger t
+
                 JOIN pg_class c
                     ON c.oid = t.tgrelid
+
                 JOIN pg_namespace n
                     ON n.oid = c.relnamespace
+
                 JOIN pg_proc p
                     ON p.oid = t.tgfoid
+
                 JOIN pg_namespace pn
                     ON pn.oid = p.pronamespace
+
                 WHERE n.nspname = 'public'
                   AND c.relname = 'tenant_user_memberships'
+
                   AND pn.nspname = 'public'
                   AND p.proname = 'aprm_record_membership_event'
+
                   AND NOT t.tgisinternal
                   AND t.tgenabled IN ('O', 'A')
+
                   AND (t.tgtype & 1) = 1
                   AND (t.tgtype & 4) = 4
                   AND (t.tgtype & 16) = 16
+
             ) THEN
+
                 RAISE EXCEPTION
                     'Active INSERT/UPDATE membership event trigger is missing';
+
             END IF;
 
         END;
@@ -134,12 +196,13 @@ return new class extends Migration
 
 
         /*
-         * 2. Grant minimum required privileges.
+         * 2. Minimum required privileges.
          */
 
         GRANT USAGE
         ON SCHEMA public
         TO aprm_rls_validator;
+
 
         GRANT SELECT
         ON TABLE
@@ -147,9 +210,9 @@ return new class extends Migration
             public.tenant_user_memberships
         TO aprm_rls_validator;
 
+
         GRANT INSERT
-        ON TABLE
-            public.tenant_membership_events
+        ON TABLE public.tenant_membership_events
         TO aprm_rls_validator;
 
 
@@ -171,6 +234,7 @@ return new class extends Migration
         AS $function$
 
         DECLARE
+
             v_actor_user_id uuid;
             v_context_user_id uuid;
             v_context_tenant_id uuid;
@@ -197,13 +261,20 @@ return new class extends Migration
 
             v_context_user_id :=
                 NULLIF(
-                    current_setting('app.user_id', TRUE),
+                    pg_catalog.current_setting(
+                        'app.user_id',
+                        TRUE
+                    ),
                     ''
                 )::uuid;
 
+
             v_context_tenant_id :=
                 NULLIF(
-                    current_setting('app.tenant_id', TRUE),
+                    pg_catalog.current_setting(
+                        'app.tenant_id',
+                        TRUE
+                    ),
                     ''
                 )::uuid;
 
@@ -226,18 +297,24 @@ return new class extends Migration
 
 
             /*
-             * 3.3 Validate active actor.
+             * 3.3 Validate active actor account.
              */
 
             IF NOT EXISTS (
+
                 SELECT 1
+
                 FROM public.users u
+
                 WHERE u.id = v_context_user_id
                   AND u.is_active = TRUE
+
             ) THEN
+
                 RAISE EXCEPTION
                     'Authenticated actor is inactive or missing'
                     USING ERRCODE = '42501';
+
             END IF;
 
 
@@ -246,8 +323,11 @@ return new class extends Migration
              */
 
             IF NOT EXISTS (
+
                 SELECT 1
+
                 FROM public.tenant_user_memberships m
+
                 WHERE m.tenant_id = v_context_tenant_id
                   AND m.user_id = v_context_user_id
                   AND m.status = 'ACTIVE'
@@ -255,10 +335,13 @@ return new class extends Migration
                       m.expires_at IS NULL
                       OR m.expires_at > CURRENT_TIMESTAMP
                   )
+
             ) THEN
+
                 RAISE EXCEPTION
                     'Authenticated actor has no active tenant membership'
                     USING ERRCODE = '42501';
+
             END IF;
 
 
@@ -269,6 +352,7 @@ return new class extends Migration
             IF TG_OP = 'INSERT' THEN
 
                 v_actor_user_id := v_context_user_id;
+
 
                 IF NEW.invited_by IS NULL
                    OR NEW.invited_by <> v_actor_user_id
@@ -313,6 +397,7 @@ return new class extends Migration
                     CURRENT_TIMESTAMP,
                     '{}'::jsonb
                 );
+
 
                 RETURN NEW;
 
@@ -368,28 +453,35 @@ return new class extends Migration
                         THEN
                             v_event_type := 'REINVITED';
 
+
                         WHEN OLD.status = 'SUSPENDED'
                              AND NEW.status = 'ACTIVE'
                         THEN
                             v_event_type := 'REACTIVATED';
 
+
                         WHEN NEW.status = 'ACTIVE'
                         THEN
                             v_event_type := 'ACTIVATED';
+
 
                         WHEN NEW.status = 'SUSPENDED'
                         THEN
                             v_event_type := 'SUSPENDED';
 
+
                         WHEN NEW.status = 'REVOKED'
                         THEN
                             v_event_type := 'REVOKED';
+
 
                         WHEN NEW.status = 'INVITED'
                         THEN
                             v_event_type := 'REINVITED';
 
+
                         ELSE
+
                             RAISE EXCEPTION
                                 'Unsupported membership transition'
                                 USING ERRCODE = '23514';
@@ -462,6 +554,7 @@ return new class extends Migration
 
                 END IF;
 
+
                 RETURN NEW;
 
             END IF;
@@ -484,9 +577,11 @@ return new class extends Migration
         ALTER FUNCTION public.aprm_record_membership_event()
         OWNER TO aprm_rls_validator;
 
+
         REVOKE ALL
         ON FUNCTION public.aprm_record_membership_event()
         FROM PUBLIC;
+
 
         REVOKE ALL
         ON FUNCTION public.aprm_record_membership_event()
@@ -498,14 +593,15 @@ return new class extends Migration
 
     public function down(): void
     {
-        /*
-         * Rollback restores the Migration 33 implementation.
-         *
-         * This intentionally removes the additional
-         * actor-validation and identity-protection logic.
-         */
-
         DB::unprepared(<<<'SQL'
+
+        /*
+         * Restore Migration 33 implementation.
+         *
+         * This rollback removes the additional
+         * actor-validation and identity-protection
+         * controls introduced by Migration 35.
+         */
 
         CREATE OR REPLACE FUNCTION
         public.aprm_record_membership_event()
@@ -516,11 +612,12 @@ return new class extends Migration
 
         SECURITY DEFINER
 
-        SET search_path = pg_catalog, pg_temp
+        SET search_path = pg_catalog, public
 
         AS $function$
 
         DECLARE
+
             v_actor_user_id uuid;
             v_context_tenant uuid;
             v_event_type text;
@@ -538,7 +635,10 @@ return new class extends Migration
 
             v_context_tenant :=
                 NULLIF(
-                    current_setting('app.tenant_id', TRUE),
+                    current_setting(
+                        'app.tenant_id',
+                        TRUE
+                    ),
                     ''
                 )::uuid;
 
@@ -556,17 +656,20 @@ return new class extends Migration
 
                 v_actor_user_id := NEW.invited_by;
 
+
                 IF v_actor_user_id IS NULL THEN
                     RAISE EXCEPTION
                         'Invitation actor is required'
                         USING ERRCODE = '23502';
                 END IF;
 
+
                 IF NEW.status <> 'INVITED' THEN
                     RAISE EXCEPTION
                         'New membership must start as INVITED'
                         USING ERRCODE = '23514';
                 END IF;
+
 
                 INSERT INTO public.tenant_membership_events (
                     id,
@@ -595,6 +698,7 @@ return new class extends Migration
                     '{}'::jsonb
                 );
 
+
                 RETURN NEW;
 
             END IF;
@@ -602,7 +706,10 @@ return new class extends Migration
 
             v_actor_user_id :=
                 NULLIF(
-                    current_setting('app.user_id', TRUE),
+                    current_setting(
+                        'app.user_id',
+                        TRUE
+                    ),
                     ''
                 )::uuid;
 
@@ -623,33 +730,41 @@ return new class extends Migration
                     THEN
                         v_event_type := 'REINVITED';
 
+
                     WHEN OLD.status = 'INVITED'
                          AND NEW.status = 'INVITED'
                     THEN
                         v_event_type := 'REINVITED';
+
 
                     WHEN OLD.status = 'SUSPENDED'
                          AND NEW.status = 'ACTIVE'
                     THEN
                         v_event_type := 'REACTIVATED';
 
+
                     WHEN NEW.status = 'ACTIVE'
                     THEN
                         v_event_type := 'ACTIVATED';
+
 
                     WHEN NEW.status = 'SUSPENDED'
                     THEN
                         v_event_type := 'SUSPENDED';
 
+
                     WHEN NEW.status = 'REVOKED'
                     THEN
                         v_event_type := 'REVOKED';
+
 
                     WHEN NEW.status = 'INVITED'
                     THEN
                         v_event_type := 'REINVITED';
 
+
                     ELSE
+
                         RAISE EXCEPTION
                             'Unsupported membership transition'
                             USING ERRCODE = '23514';
@@ -729,13 +844,11 @@ return new class extends Migration
         ALTER FUNCTION public.aprm_record_membership_event()
         OWNER TO aprm_rls_validator;
 
+
         REVOKE ALL
         ON FUNCTION public.aprm_record_membership_event()
         FROM PUBLIC;
 
-        REVOKE ALL
-        ON FUNCTION public.aprm_record_membership_event()
-        FROM risk_raymand;
 
         SQL);
     }
