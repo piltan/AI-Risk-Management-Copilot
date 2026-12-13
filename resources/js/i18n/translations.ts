@@ -76,7 +76,23 @@ export const translations = {
             aiAssistant: 'دستیار هوشمند ریسک',
             aiDescription: 'تحلیل و پیشنهادهای هوشمند در مراحل بعدی فعال می‌شوند.',
         },
-
+        
+        riskAnalytics: {
+            title: 'داشبورد تحلیلی ریسک',
+            description: 'تحلیل وضعیت، سطح و امتیاز ریسک‌های سازمان',
+            totalRisks: 'کل ریسک‌ها',
+            averageResidual: 'میانگین ریسک باقیمانده',
+            levelDistribution: 'توزیع سطوح ریسک',
+            scoreComparison: 'مقایسه میانگین امتیازها',
+            statusDistribution: 'توزیع وضعیت ریسک‌ها',
+            topRisks: 'ریسک‌های با بالاترین امتیاز',
+            topFive: '۵ ریسک اول',
+            noData: 'اطلاعاتی برای نمایش وجود ندارد.',
+            scoreNote: 'امتیازها در بازه صفر تا ۲۵ محاسبه می‌شوند.',
+            historicalTitle: 'تحلیل روند زمانی:',
+            historicalDescription: 'برای نمایش روند تغییرات ریسک، ابتدا باید سوابق ارزیابی و snapshotهای دوره‌ای ثبت شوند.',
+        },
+        
         riskMatrix: {
             title: 'ماتریس ارزیابی ریسک',
             description: 'نمایش توزیع ریسک‌ها بر اساس احتمال وقوع و شدت اثر',
@@ -285,6 +301,22 @@ export const translations = {
             aiDescription: 'Intelligent analysis and recommendations will be enabled in subsequent stages.',
         },
 
+        riskAnalytics: {
+            title: 'Risk Analytics Dashboard',
+            description: 'Analysis of organizational risk levels, status and scores',
+            totalRisks: 'Total Risks',
+            averageResidual: 'Average Residual Risk',
+            levelDistribution: 'Risk Level Distribution',
+            scoreComparison: 'Average Score Comparison',
+            statusDistribution: 'Risk Status Distribution',
+            topRisks: 'Highest Scoring Risks',
+            topFive: 'Top 5 Risks',
+            noData: 'No data available to display.',
+            scoreNote: 'Scores are calculated on a scale from 0 to 25.',
+            historicalTitle: 'Historical Trend Analysis:',
+            historicalDescription: 'Risk trends require periodic assessment records and historical snapshots.',
+        },
+        
         riskMatrix: {
             title: 'Risk Assessment Matrix',
             description: 'Risk distribution based on likelihood and impact',
