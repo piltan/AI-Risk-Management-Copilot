@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Rbac\ActivateTenantMember;
 use App\Services\Rbac\ChangeTenantMembershipStatus;
 use App\Services\Rbac\InviteTenantMember;
+use App\Services\Rbac\ReopenTenantMembership;
 use App\Services\Tenancy\RevokeTenantMembership;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,6 +21,7 @@ class TenantMembershipController extends Controller
         private readonly ActivateTenantMember $activateService,
         private readonly ChangeTenantMembershipStatus $statusService,
         private readonly RevokeTenantMembership $revokeService,
+        private readonly ReopenTenantMembership $reopenService,
     ) {
     }
 
@@ -137,6 +139,82 @@ class TenantMembershipController extends Controller
 
         return response()->json([
             'message' => 'Tenant membership revoked successfully.',
+            'data' => $result,
+        ]);
+    }
+
+    /**
+     * Reinvite a revoked or expired invited membership.
+     */
+    public function reinvite(
+        Request $request,
+        string $tenant_id,
+        string $membership_id
+    ): JsonResponse {
+        $context = $this->resolveTenantContext(
+            $request,
+            $tenant_id
+        );
+
+        $this->validateMembershipId($membership_id);
+
+        $validated = Validator::make(
+            $request->all(),
+            [
+                'role_code' => [
+                    'required',
+                    'string',
+                    'max:50',
+                    'regex:/\A[A-Z][A-Z0-9_]{1,49}\z/',
+                    'not_in:OWNER',
+                ],
+                'expires_at' => [
+                    'nullable',
+                    'date',
+                    'after:now',
+                ],
+            ]
+        )->validate();
+
+        $result = $this->reopenService->execute(
+            tenantId: $context['tenant_id'],
+            actorMembershipId: $context['actor_membership_id'],
+            targetMembershipId: $membership_id,
+            action: 'REINVITE',
+            roleCode: $validated['role_code'],
+            expiresAt: $validated['expires_at'] ?? null
+        );
+
+        return response()->json([
+            'message' => 'Tenant membership reinvited successfully.',
+            'data' => $result,
+        ], 201);
+    }
+
+    /**
+     * Reactivate a suspended membership.
+     */
+    public function reactivate(
+        Request $request,
+        string $tenant_id,
+        string $membership_id
+    ): JsonResponse {
+        $context = $this->resolveTenantContext(
+            $request,
+            $tenant_id
+        );
+
+        $this->validateMembershipId($membership_id);
+
+        $result = $this->reopenService->execute(
+            tenantId: $context['tenant_id'],
+            actorMembershipId: $context['actor_membership_id'],
+            targetMembershipId: $membership_id,
+            action: 'REACTIVATE'
+        );
+
+        return response()->json([
+            'message' => 'Tenant membership reactivated successfully.',
             'data' => $result,
         ]);
     }
