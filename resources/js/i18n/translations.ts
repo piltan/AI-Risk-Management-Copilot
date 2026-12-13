@@ -77,6 +77,16 @@ export const translations = {
             aiDescription: 'تحلیل و پیشنهادهای هوشمند در مراحل بعدی فعال می‌شوند.',
         },
 
+        riskDetails: {
+            description: 'نمای کامل اطلاعات، ارزیابی و برنامه مدیریت ریسک',
+            riskInformation: 'اطلاعات ریسک',
+            assessmentComparison: 'مقایسه ارزیابی ریسک',
+            targetRisk: 'ریسک هدف',
+            treatmentInformation: 'اطلاعات پاسخ و برنامه مدیریت',
+            recordIdentifier: 'شناسه رکورد',
+            assessmentScale: 'مقیاس احتمال و اثر: ۱ تا ۵',
+        },
+        
         riskForm: {
             createTitle: 'ثبت ریسک جدید',
             editTitle: 'ویرایش ریسک',
@@ -259,6 +269,16 @@ export const translations = {
             aiDescription: 'Intelligent analysis and recommendations will be enabled in subsequent stages.',
         },
 
+        riskDetails: {
+            description: 'Complete view of risk information, assessment and treatment plan',
+            riskInformation: 'Risk Information',
+            assessmentComparison: 'Risk Assessment Comparison',
+            targetRisk: 'Target Risk',
+            treatmentInformation: 'Treatment Information',
+            recordIdentifier: 'Record ID',
+            assessmentScale: 'Likelihood and impact scale: 1 to 5',
+        },
+        
         riskForm: {
             createTitle: 'Create New Risk',
             editTitle: 'Edit Risk',
