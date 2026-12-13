@@ -21,6 +21,7 @@ class RolePermissionController extends Controller
         string $tenant_id,
         string $role_id
     ): JsonResponse {
+        $connection = DB::connection();
 
         $trustedTenantId = $this->resolveTenantContext(
             $request,
@@ -28,11 +29,12 @@ class RolePermissionController extends Controller
         );
 
         $role = $this->findTenantRole(
+            $connection,
             $trustedTenantId,
             $role_id
         );
 
-        $permissions = DB::connection()
+        $permissions = $connection
             ->table('role_permissions')
             ->join(
                 'permissions',
@@ -46,7 +48,7 @@ class RolePermissionController extends Controller
             )
             ->where(
                 'role_permissions.role_id',
-                $role_id
+                $role->id
             )
             ->orderBy('permissions.module')
             ->orderBy('permissions.code')
@@ -80,6 +82,7 @@ class RolePermissionController extends Controller
         string $role_id,
         GrantRolePermissions $grantRolePermissions
     ): JsonResponse {
+        $connection = DB::connection();
 
         $trustedTenantId = $this->resolveTenantContext(
             $request,
@@ -87,6 +90,7 @@ class RolePermissionController extends Controller
         );
 
         $this->findTenantRole(
+            $connection,
             $trustedTenantId,
             $role_id
         );
@@ -106,6 +110,7 @@ class RolePermissionController extends Controller
                 'string',
                 'max:100',
                 'distinct:strict',
+                'regex:/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
                 Rule::exists('permissions', 'code'),
             ],
         ]);
@@ -132,6 +137,7 @@ class RolePermissionController extends Controller
         string $role_id,
         RevokeRolePermissions $revokeRolePermissions
     ): JsonResponse {
+        $connection = DB::connection();
 
         $trustedTenantId = $this->resolveTenantContext(
             $request,
@@ -139,6 +145,7 @@ class RolePermissionController extends Controller
         );
 
         $this->findTenantRole(
+            $connection,
             $trustedTenantId,
             $role_id
         );
@@ -158,6 +165,7 @@ class RolePermissionController extends Controller
                 'string',
                 'max:100',
                 'distinct:strict',
+                'regex:/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
                 Rule::exists('permissions', 'code'),
             ],
         ]);
@@ -182,7 +190,6 @@ class RolePermissionController extends Controller
         Request $request,
         string $routeTenantId
     ): string {
-
         $trustedTenantId = $request->attributes->get(
             'tenant_id'
         );
@@ -202,11 +209,11 @@ class RolePermissionController extends Controller
      * Find a role belonging to the current tenant.
      */
     private function findTenantRole(
+        $connection,
         string $tenantId,
         string $roleId
     ): object {
-
-        $role = DB::connection()
+        $role = $connection
             ->table('tenant_roles')
             ->where('tenant_id', $tenantId)
             ->where('id', $roleId)
@@ -227,7 +234,6 @@ class RolePermissionController extends Controller
     private function resolveActorRole(
         Request $request
     ): string {
-
         $actorRoleCode = $request->attributes->get(
             'tenant_role'
         );
