@@ -2,72 +2,157 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
+import RiskForm from './RiskForm.vue'
 
 const { t, locale, direction } = useI18n()
 
 type RiskLevel = 'critical' | 'high' | 'medium' | 'low'
+type RiskStatus = 'open' | 'inProgress' | 'closed' | 'accepted'
+type RiskResponse = 'avoid' | 'mitigate' | 'transfer' | 'accept'
 
-interface Risk {
+interface RiskRecord {
     id: string
     title: string
+    description: string
     category: string
     owner: string
-    score: number
-    level: RiskLevel
-    status: 'open' | 'inProgress' | 'closed'
+    context: string
+    cause: string
+    consequence: string
+    inherentLikelihood: number
+    inherentImpact: number
+    residualLikelihood: number
+    residualImpact: number
+    targetLikelihood: number
+    targetImpact: number
+    inherentScore: number
+    residualScore: number
+    targetScore: number
+    response: RiskResponse
+    existingControls: string
+    treatmentPlan: string
+    targetDate: string
+    status: RiskStatus
 }
 
-const search = ref('')
-const selectedLevel = ref('all')
-const selectedStatus = ref('all')
-
-const risks = ref<Risk[]>([
+const risks = ref<RiskRecord[]>([
     {
         id: 'R-001',
         title: 'Unauthorized access to information',
+        description: 'Unauthorized access to sensitive organizational information.',
         category: 'Information Security',
         owner: 'IT Department',
-        score: 20,
-        level: 'critical',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 5,
+        inherentImpact: 4,
+        residualLikelihood: 4,
+        residualImpact: 5,
+        targetLikelihood: 2,
+        targetImpact: 3,
+        inherentScore: 20,
+        residualScore: 20,
+        targetScore: 6,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
         status: 'open',
     },
     {
         id: 'R-002',
         title: 'Disruption of critical services',
+        description: 'Interruption of essential business services.',
         category: 'Business Continuity',
         owner: 'Operations',
-        score: 16,
-        level: 'high',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 4,
+        inherentImpact: 4,
+        residualLikelihood: 2,
+        residualImpact: 4,
+        targetLikelihood: 2,
+        targetImpact: 2,
+        inherentScore: 16,
+        residualScore: 8,
+        targetScore: 4,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
         status: 'inProgress',
     },
     {
         id: 'R-003',
         title: 'Vendor dependency',
+        description: 'Dependency on critical third-party providers.',
         category: 'Operational',
         owner: 'Procurement',
-        score: 12,
-        level: 'high',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 4,
+        inherentImpact: 3,
+        residualLikelihood: 3,
+        residualImpact: 3,
+        targetLikelihood: 2,
+        targetImpact: 2,
+        inherentScore: 12,
+        residualScore: 9,
+        targetScore: 4,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
         status: 'open',
     },
     {
         id: 'R-004',
         title: 'Non-compliance with requirements',
+        description: 'Failure to comply with applicable requirements.',
         category: 'Compliance',
         owner: 'Compliance',
-        score: 6,
-        level: 'medium',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 2,
+        inherentImpact: 3,
+        residualLikelihood: 2,
+        residualImpact: 2,
+        targetLikelihood: 1,
+        targetImpact: 2,
+        inherentScore: 6,
+        residualScore: 4,
+        targetScore: 2,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
         status: 'closed',
     },
-    {
-        id: 'R-005',
-        title: 'Data loss due to system failure',
-        category: 'Technology',
-        owner: 'IT Department',
-        score: 4,
-        level: 'low',
-        status: 'open',
-    },
 ])
+
+const showForm = ref(false)
+const editingRisk = ref<RiskRecord | null>(null)
+const formKey = ref(0)
+const search = ref('')
+const selectedLevel = ref('all')
+const selectedStatus = ref('all')
+
+const riskThresholds = {
+    low: 4,
+    medium: 9,
+    high: 16,
+}
+
+function getRiskLevel(score: number): RiskLevel {
+    if (score <= riskThresholds.low) return 'low'
+    if (score <= riskThresholds.medium) return 'medium'
+    if (score <= riskThresholds.high) return 'high'
+    return 'critical'
+}
 
 const filteredRisks = computed(() => {
     const query = search.value.trim().toLowerCase()
@@ -82,7 +167,7 @@ const filteredRisks = computed(() => {
 
         const matchesLevel =
             selectedLevel.value === 'all' ||
-            risk.level === selectedLevel.value
+            getRiskLevel(risk.residualScore) === selectedLevel.value
 
         const matchesStatus =
             selectedStatus.value === 'all' ||
@@ -92,6 +177,19 @@ const filteredRisks = computed(() => {
     })
 })
 
+const counts = computed(() => ({
+    total: risks.value.length,
+    critical: risks.value.filter(
+        risk => getRiskLevel(risk.residualScore) === 'critical'
+    ).length,
+    high: risks.value.filter(
+        risk => getRiskLevel(risk.residualScore) === 'high'
+    ).length,
+    medium: risks.value.filter(
+        risk => getRiskLevel(risk.residualScore) === 'medium'
+    ).length,
+}))
+
 const numberFormatter = computed(() =>
     new Intl.NumberFormat(locale.value === 'fa' ? 'fa-IR' : 'en-US')
 )
@@ -100,225 +198,336 @@ function formatNumber(value: number): string {
     return numberFormatter.value.format(value)
 }
 
-function getLevelLabel(level: RiskLevel): string {
-    return t(`riskLevels.${level}`)
+function levelLabel(score: number): string {
+    return t(`riskLevels.${getRiskLevel(score)}`)
 }
 
-function getStatusLabel(status: Risk['status']): string {
+function statusLabel(status: RiskStatus): string {
     return t(`status.${status}`)
+}
+
+function openCreateForm(): void {
+    editingRisk.value = null
+    formKey.value++
+    showForm.value = true
+}
+
+function openEditForm(risk: RiskRecord): void {
+    editingRisk.value = { ...risk }
+    formKey.value++
+    showForm.value = true
+}
+
+function closeForm(): void {
+    showForm.value = false
+    editingRisk.value = null
+}
+
+function saveRisk(payload: Omit<RiskRecord, 'id'> & { id?: string }): void {
+    if (payload.id) {
+        const index = risks.value.findIndex(
+            risk => risk.id === payload.id
+        )
+
+        if (index !== -1) {
+            risks.value[index] = {
+                ...payload,
+                id: payload.id,
+            }
+        }
+    } else {
+        const nextNumber = risks.value.reduce((max, risk) => {
+            const number = Number(risk.id.replace('R-', ''))
+            return Number.isFinite(number) ? Math.max(max, number) : max
+        }, 0) + 1
+
+        risks.value.unshift({
+            ...payload,
+            id: `R-${String(nextNumber).padStart(3, '0')}`,
+        })
+    }
+
+    closeForm()
+}
+
+function deleteRisk(id: string): void {
+    const confirmed = window.confirm(t('riskRegister.confirmDelete'))
+
+    if (!confirmed) return
+
+    risks.value = risks.value.filter(risk => risk.id !== id)
 }
 </script>
 
 <template>
     <section class="risk-register" :dir="direction">
+        <template v-if="!showForm">
+            <header class="page-header">
+                <div>
+                    <h2>{{ t('riskRegister.title') }}</h2>
+                    <p>{{ t('riskRegister.description') }}</p>
+                </div>
 
-        <header class="page-header">
-            <div>
-                <h1>{{ t('riskRegister.title') }}</h1>
-                <p>{{ t('riskRegister.description') }}</p>
+                <button
+                    type="button"
+                    class="primary-button"
+                    @click="openCreateForm"
+                >
+                    + {{ t('riskRegister.addRisk') }}
+                </button>
+            </header>
+
+            <div class="summary-grid">
+                <article class="summary-card">
+                    <span>{{ t('riskRegister.total') }}</span>
+                    <strong>{{ formatNumber(counts.total) }}</strong>
+                </article>
+
+                <article class="summary-card critical">
+                    <span>{{ t('riskLevels.critical') }}</span>
+                    <strong>{{ formatNumber(counts.critical) }}</strong>
+                </article>
+
+                <article class="summary-card high">
+                    <span>{{ t('riskLevels.high') }}</span>
+                    <strong>{{ formatNumber(counts.high) }}</strong>
+                </article>
+
+                <article class="summary-card medium">
+                    <span>{{ t('riskLevels.medium') }}</span>
+                    <strong>{{ formatNumber(counts.medium) }}</strong>
+                </article>
             </div>
 
-            <button class="primary-button" type="button">
-                + {{ t('riskRegister.addRisk') }}
-            </button>
-        </header>
+            <section class="list-panel">
+                <div class="panel-header">
+                    <h3>{{ t('riskRegister.listTitle') }}</h3>
 
-        <div class="summary-grid">
-            <article class="summary-card">
-                <span>{{ t('riskRegister.total') }}</span>
-                <strong>{{ formatNumber(risks.length) }}</strong>
-            </article>
+                    <span class="result-count">
+                        {{ formatNumber(filteredRisks.length) }}
+                        {{ t('riskRegister.results') }}
+                    </span>
+                </div>
 
-            <article class="summary-card critical">
-                <span>{{ t('riskLevels.critical') }}</span>
-                <strong>
-                    {{ formatNumber(risks.filter(r => r.level === 'critical').length) }}
-                </strong>
-            </article>
+                <div class="filters">
+                    <input
+                        v-model="search"
+                        type="search"
+                        :placeholder="t('common.search')"
+                        class="search-input"
+                    />
 
-            <article class="summary-card high">
-                <span>{{ t('riskLevels.high') }}</span>
-                <strong>
-                    {{ formatNumber(risks.filter(r => r.level === 'high').length) }}
-                </strong>
-            </article>
+                    <select v-model="selectedLevel">
+                        <option value="all">
+                            {{ t('riskRegister.allLevels') }}
+                        </option>
+                        <option value="critical">{{ t('riskLevels.critical') }}</option>
+                        <option value="high">{{ t('riskLevels.high') }}</option>
+                        <option value="medium">{{ t('riskLevels.medium') }}</option>
+                        <option value="low">{{ t('riskLevels.low') }}</option>
+                    </select>
 
-            <article class="summary-card medium">
-                <span>{{ t('riskLevels.medium') }}</span>
-                <strong>
-                    {{ formatNumber(risks.filter(r => r.level === 'medium').length) }}
-                </strong>
-            </article>
-        </div>
+                    <select v-model="selectedStatus">
+                        <option value="all">
+                            {{ t('riskRegister.allStatuses') }}
+                        </option>
+                        <option value="open">{{ t('status.open') }}</option>
+                        <option value="inProgress">{{ t('status.inProgress') }}</option>
+                        <option value="closed">{{ t('status.closed') }}</option>
+                        <option value="accepted">{{ t('status.accepted') }}</option>
+                    </select>
+                </div>
 
-        <div class="filter-panel">
+                <div class="table-wrapper">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>{{ t('risk.code') }}</th>
+                                <th>{{ t('risk.name') }}</th>
+                                <th>{{ t('risk.category') }}</th>
+                                <th>{{ t('risk.owner') }}</th>
+                                <th>{{ t('risk.inherent') }}</th>
+                                <th>{{ t('risk.residual') }}</th>
+                                <th>{{ t('risk.level') }}</th>
+                                <th>{{ t('risk.status') }}</th>
+                                <th>{{ t('common.actions') }}</th>
+                            </tr>
+                        </thead>
 
-            <input
-                v-model="search"
-                type="search"
-                :placeholder="t('common.search')"
-                class="search-input"
-            />
+                        <tbody>
+                            <tr v-for="risk in filteredRisks" :key="risk.id">
+                                <td class="risk-code">{{ risk.id }}</td>
+                                <td class="risk-title">{{ risk.title }}</td>
+                                <td>{{ risk.category }}</td>
+                                <td>{{ risk.owner }}</td>
+                                <td>{{ formatNumber(risk.inherentScore) }}</td>
+                                <td>{{ formatNumber(risk.residualScore) }}</td>
+                                <td>
+                                    <span
+                                        class="level-badge"
+                                        :class="getRiskLevel(risk.residualScore)"
+                                    >
+                                        {{ levelLabel(risk.residualScore) }}
+                                    </span>
+                                </td>
+                                <td>{{ statusLabel(risk.status) }}</td>
+                                <td>
+                                    <div class="row-actions">
+                                        <button
+                                            type="button"
+                                            class="edit-button"
+                                            @click="openEditForm(risk)"
+                                        >
+                                            {{ t('common.edit') }}
+                                        </button>
 
-            <select v-model="selectedLevel">
-                <option value="all">{{ t('riskRegister.allLevels') }}</option>
-                <option value="critical">{{ t('riskLevels.critical') }}</option>
-                <option value="high">{{ t('riskLevels.high') }}</option>
-                <option value="medium">{{ t('riskLevels.medium') }}</option>
-                <option value="low">{{ t('riskLevels.low') }}</option>
-            </select>
+                                        <button
+                                            type="button"
+                                            class="delete-button"
+                                            @click="deleteRisk(risk.id)"
+                                        >
+                                            {{ t('common.delete') }}
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
 
-            <select v-model="selectedStatus">
-                <option value="all">{{ t('riskRegister.allStatuses') }}</option>
-                <option value="open">{{ t('status.open') }}</option>
-                <option value="inProgress">{{ t('status.inProgress') }}</option>
-                <option value="closed">{{ t('status.closed') }}</option>
-            </select>
+                            <tr v-if="filteredRisks.length === 0">
+                                <td colspan="9" class="empty-state">
+                                    {{ t('riskRegister.empty') }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </template>
 
-        </div>
-
-        <div class="table-panel">
-
-            <div class="table-heading">
-                <h2>{{ t('riskRegister.listTitle') }}</h2>
-                <span>
-                    {{ formatNumber(filteredRisks.length) }}
-                    {{ t('riskRegister.results') }}
-                </span>
-            </div>
-
-            <div class="table-wrapper">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>{{ t('risk.code') }}</th>
-                            <th>{{ t('risk.name') }}</th>
-                            <th>{{ t('risk.category') }}</th>
-                            <th>{{ t('risk.owner') }}</th>
-                            <th>{{ t('risk.score') }}</th>
-                            <th>{{ t('risk.level') }}</th>
-                            <th>{{ t('risk.status') }}</th>
-                        </tr>
-                    </thead>
-
-                    <tbody>
-                        <tr v-for="risk in filteredRisks" :key="risk.id">
-                            <td>{{ risk.id }}</td>
-                            <td>{{ risk.title }}</td>
-                            <td>{{ risk.category }}</td>
-                            <td>{{ risk.owner }}</td>
-                            <td>{{ formatNumber(risk.score) }}</td>
-                            <td>
-                                <span class="badge" :class="risk.level">
-                                    {{ getLevelLabel(risk.level) }}
-                                </span>
-                            </td>
-                            <td>{{ getStatusLabel(risk.status) }}</td>
-                        </tr>
-
-                        <tr v-if="filteredRisks.length === 0">
-                            <td colspan="7" class="empty-state">
-                                {{ t('common.noData') }}
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
+        <RiskForm
+            v-else
+            :key="formKey"
+            :initial-data="editingRisk ?? undefined"
+            @save="saveRisk"
+            @cancel="closeForm"
+        />
     </section>
 </template>
 
 <style scoped>
 .risk-register {
     width: 100%;
-    color: #172033;
+    color: #1e293b;
 }
 
 .page-header {
     display: flex;
-    justify-content: space-between;
     align-items: center;
+    justify-content: space-between;
     gap: 16px;
     margin-bottom: 24px;
 }
 
-.page-header h1 {
-    font-size: 23px;
+.page-header h2 {
     margin: 0 0 7px;
+    font-size: 22px;
 }
 
 .page-header p {
-    color: #8994a6;
-    font-size: 13px;
     margin: 0;
+    color: #64748b;
+    font-size: 13px;
 }
 
 .primary-button {
-    background: #2868d7;
-    color: white;
+    padding: 11px 18px;
     border: 0;
     border-radius: 8px;
-    padding: 11px 18px;
-    white-space: nowrap;
+    background: #2563eb;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
 }
 
 .summary-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 14px;
-    margin-bottom: 20px;
+    margin-bottom: 22px;
 }
 
-.summary-card,
-.table-panel,
-.filter-panel {
-    background: white;
-    border: 1px solid #edf0f5;
-    border-radius: 12px;
+.summary-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     padding: 18px;
+    border: 1px solid #e2e8f0;
+    border-radius: 11px;
+    background: #fff;
 }
 
 .summary-card span {
-    display: block;
-    color: #8994a6;
-    font-size: 12px;
+    color: #64748b;
+    font-size: 13px;
 }
 
 .summary-card strong {
-    display: block;
-    font-size: 27px;
-    margin-top: 10px;
+    font-size: 26px;
 }
 
 .summary-card.critical strong {
-    color: #dc4545;
+    color: #dc2626;
 }
 
 .summary-card.high strong {
-    color: #ca831d;
+    color: #ea580c;
 }
 
 .summary-card.medium strong {
-    color: #2872c7;
+    color: #ca8a04;
 }
 
-.filter-panel {
+.list-panel {
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+}
+
+.panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 20px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.panel-header h3 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.result-count {
+    color: #64748b;
+    font-size: 12px;
+}
+
+.filters {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 20px;
+    gap: 10px;
+    padding: 16px 20px;
 }
 
-.search-input,
-.filter-panel select {
-    min-height: 42px;
-    border: 1px solid #e2e8f0;
+.filters input,
+.filters select {
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 1px solid #cbd5e1;
     border-radius: 8px;
-    padding: 9px 12px;
-    background: white;
+    background: #fff;
     color: #334155;
-    font: inherit;
+    font-size: 12px;
 }
 
 .search-input {
@@ -326,102 +535,121 @@ function getStatusLabel(status: Risk['status']): string {
     min-width: 180px;
 }
 
-.filter-panel select {
-    min-width: 150px;
-}
-
-.table-heading {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 16px;
-}
-
-.table-heading h2 {
-    font-size: 15px;
-    margin: 0;
-}
-
-.table-heading span {
-    font-size: 12px;
-    color: #8994a6;
-}
-
 .table-wrapper {
+    width: 100%;
     overflow-x: auto;
 }
 
 table {
     width: 100%;
     border-collapse: collapse;
+    white-space: nowrap;
     text-align: start;
     font-size: 12px;
 }
 
-th {
-    background: #f8f9fc;
-    color: #8994a6;
-    font-weight: 500;
+th,
+td {
+    padding: 14px 16px;
+    border-bottom: 1px solid #f1f5f9;
 }
 
-td,
 th {
-    padding: 14px 10px;
-    border-bottom: 1px solid #edf0f5;
-    white-space: nowrap;
+    background: #f8fafc;
+    color: #64748b;
+    font-weight: 600;
 }
 
-.badge {
+td {
+    color: #475569;
+}
+
+.risk-code {
+    color: #2563eb;
+    font-weight: 700;
+}
+
+.risk-title {
+    max-width: 240px;
+    overflow: hidden;
+    color: #1e293b;
+    text-overflow: ellipsis;
+}
+
+.level-badge {
     display: inline-block;
-    padding: 5px 10px;
-    border-radius: 20px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.level-badge.critical {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.level-badge.high {
+    background: #ffedd5;
+    color: #c2410c;
+}
+
+.level-badge.medium {
+    background: #fef3c7;
+    color: #a16207;
+}
+
+.level-badge.low {
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.row-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.row-actions button {
+    padding: 6px 9px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    background: #fff;
     font-size: 11px;
 }
 
-.badge.critical {
-    color: #d63f3f;
-    background: #fff0f0;
+.edit-button {
+    color: #2563eb;
 }
 
-.badge.high {
-    color: #ca831d;
-    background: #fff7e8;
-}
-
-.badge.medium {
-    color: #2872c7;
-    background: #edf5ff;
-}
-
-.badge.low {
-    color: #15966a;
-    background: #eaf8f1;
+.delete-button {
+    color: #dc2626;
 }
 
 .empty-state {
+    padding: 35px;
+    color: #94a3b8;
     text-align: center;
-    padding: 30px;
-    color: #8994a6;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 850px) {
     .summary-grid {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
-@media (max-width: 550px) {
+@media (max-width: 600px) {
     .page-header {
         align-items: flex-start;
         flex-direction: column;
     }
 
-    .filter-panel {
+    .filters {
         flex-direction: column;
     }
 
-    .search-input,
-    .filter-panel select {
+    .filters input,
+    .filters select {
         width: 100%;
     }
 }
