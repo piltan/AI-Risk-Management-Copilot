@@ -78,7 +78,6 @@ Route::middleware([
                     ->middleware('tenant.permission:role.view')
                     ->name('tenants.roles.permissions.index');
 
-
                 Route::post(
                     '/permissions',
                     [RolePermissionController::class, 'store']
@@ -87,7 +86,6 @@ Route::middleware([
                         'tenant.permission:role.assign_permissions'
                     )
                     ->name('tenants.roles.permissions.store');
-
 
                 Route::delete(
                     '/permissions',
@@ -124,16 +122,6 @@ Route::middleware([
 
 
                 /*
-                 * Assign or change a member's role.
-                 */
-
-                Route::put(
-                    '/{membership_id}/role',
-                    [TenantRoleController::class, 'store']
-                )->name('tenants.members.role.update');
-
-
-                /*
                  * Activate an invited membership.
                  */
 
@@ -154,7 +142,17 @@ Route::middleware([
 
 
                 /*
-                 * Revoke a membership.
+                 * Assign or change a member's role.
+                 */
+
+                Route::put(
+                    '/{membership_id}/role',
+                    [TenantRoleController::class, 'store']
+                )->name('tenants.members.role.update');
+
+
+                /*
+                 * Revoke a member's membership.
                  */
 
                 Route::delete(
