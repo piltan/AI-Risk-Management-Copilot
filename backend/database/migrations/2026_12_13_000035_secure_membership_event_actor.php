@@ -30,6 +30,24 @@ return new class extends Migration
                     'tenant_user_memberships table is missing';
             END IF;
 
+            IF to_regclass(
+                'public.users'
+            ) IS NULL THEN
+                RAISE EXCEPTION
+                    'users table is missing';
+            END IF;
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'users'
+                  AND column_name = 'is_active'
+            ) THEN
+                RAISE EXCEPTION
+                    'users.is_active column is missing';
+            END IF;
+
             IF to_regprocedure(
                 'public.aprm_is_valid_tenant_context()'
             ) IS NULL THEN
@@ -55,12 +73,88 @@ return new class extends Migration
                 RAISE EXCEPTION
                     'Invalid aprm_rls_validator role configuration';
             END IF;
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_roles
+                WHERE rolname = 'risk_raymand'
+                  AND rolcanlogin = TRUE
+                  AND rolbypassrls = FALSE
+                  AND rolsuper = FALSE
+            ) THEN
+                RAISE EXCEPTION
+                    'Invalid risk_raymand role configuration';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1
+                FROM pg_auth_members am
+                JOIN pg_roles granted_role
+                    ON granted_role.oid = am.roleid
+                JOIN pg_roles member_role
+                    ON member_role.oid = am.member
+                WHERE granted_role.rolname = 'aprm_rls_validator'
+                  AND member_role.rolname = 'risk_raymand'
+            ) THEN
+                RAISE EXCEPTION
+                    'risk_raymand must not be a member of aprm_rls_validator';
+            END IF;
+
+            /*
+             * Ensure an active INSERT/UPDATE trigger exists.
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_trigger t
+                JOIN pg_class c
+                    ON c.oid = t.tgrelid
+                JOIN pg_namespace n
+                    ON n.oid = c.relnamespace
+                JOIN pg_proc p
+                    ON p.oid = t.tgfoid
+                JOIN pg_namespace pn
+                    ON pn.oid = p.pronamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = 'tenant_user_memberships'
+                  AND pn.nspname = 'public'
+                  AND p.proname = 'aprm_record_membership_event'
+                  AND NOT t.tgisinternal
+                  AND t.tgenabled IN ('O', 'A')
+                  AND (t.tgtype & 1) = 1
+                  AND (t.tgtype & 4) = 4
+                  AND (t.tgtype & 16) = 16
+            ) THEN
+                RAISE EXCEPTION
+                    'Active INSERT/UPDATE membership event trigger is missing';
+            END IF;
+
         END;
         $$;
 
 
         /*
-         * 2. Replace membership event trigger function.
+         * 2. Grant minimum required privileges.
+         */
+
+        GRANT USAGE
+        ON SCHEMA public
+        TO aprm_rls_validator;
+
+        GRANT SELECT
+        ON TABLE
+            public.users,
+            public.tenant_user_memberships
+        TO aprm_rls_validator;
+
+        GRANT INSERT
+        ON TABLE
+            public.tenant_membership_events
+        TO aprm_rls_validator;
+
+
+        /*
+         * 3. Replace membership event trigger function.
          */
 
         CREATE OR REPLACE FUNCTION
@@ -72,7 +166,7 @@ return new class extends Migration
 
         SECURITY DEFINER
 
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog, pg_temp
 
         AS $function$
 
@@ -85,7 +179,7 @@ return new class extends Migration
         BEGIN
 
             /*
-             * 2.1 Validate signed tenant context.
+             * 3.1 Validate signed tenant context.
              */
 
             IF public.aprm_is_valid_tenant_context()
@@ -98,7 +192,7 @@ return new class extends Migration
 
 
             /*
-             * 2.2 Resolve authenticated actor and tenant.
+             * 3.2 Resolve authenticated actor and tenant.
              */
 
             v_context_user_id :=
@@ -132,7 +226,44 @@ return new class extends Migration
 
 
             /*
-             * 2.3 INSERT: initial invitation.
+             * 3.3 Validate active actor.
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.users u
+                WHERE u.id = v_context_user_id
+                  AND u.is_active = TRUE
+            ) THEN
+                RAISE EXCEPTION
+                    'Authenticated actor is inactive or missing'
+                    USING ERRCODE = '42501';
+            END IF;
+
+
+            /*
+             * 3.4 Validate active actor membership.
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.tenant_user_memberships m
+                WHERE m.tenant_id = v_context_tenant_id
+                  AND m.user_id = v_context_user_id
+                  AND m.status = 'ACTIVE'
+                  AND (
+                      m.expires_at IS NULL
+                      OR m.expires_at > CURRENT_TIMESTAMP
+                  )
+            ) THEN
+                RAISE EXCEPTION
+                    'Authenticated actor has no active tenant membership'
+                    USING ERRCODE = '42501';
+            END IF;
+
+
+            /*
+             * 3.5 INSERT: initial invitation.
              */
 
             IF TG_OP = 'INSERT' THEN
@@ -189,7 +320,7 @@ return new class extends Migration
 
 
             /*
-             * 2.4 UPDATE: protect membership identity.
+             * 3.6 UPDATE: protect membership identity.
              */
 
             IF TG_OP = 'UPDATE' THEN
@@ -208,7 +339,7 @@ return new class extends Migration
 
 
                 /*
-                 * invited_by may only be changed
+                 * invited_by may only change
                  * to the authenticated actor.
                  */
 
@@ -225,7 +356,7 @@ return new class extends Migration
 
 
                 /*
-                 * 2.5 Status transition events.
+                 * 3.7 Status transition events.
                  */
 
                 IF OLD.status IS DISTINCT FROM NEW.status THEN
@@ -297,7 +428,7 @@ return new class extends Migration
 
 
                 /*
-                 * 2.6 Role changes are independent events.
+                 * 3.8 Role changes are independent events.
                  */
 
                 IF OLD.role_code IS DISTINCT FROM NEW.role_code THEN
@@ -347,7 +478,7 @@ return new class extends Migration
 
 
         /*
-         * 3. Secure function ownership and privileges.
+         * 4. Secure ownership and privileges.
          */
 
         ALTER FUNCTION public.aprm_record_membership_event()
@@ -357,20 +488,24 @@ return new class extends Migration
         ON FUNCTION public.aprm_record_membership_event()
         FROM PUBLIC;
 
+        REVOKE ALL
+        ON FUNCTION public.aprm_record_membership_event()
+        FROM risk_raymand;
+
         SQL);
     }
 
 
     public function down(): void
     {
-        DB::unprepared(<<<'SQL'
-
         /*
-         * Restore the Migration 33 trigger function.
+         * Rollback restores the Migration 33 implementation.
          *
-         * This rollback intentionally restores the previous
-         * implementation and its known limitations.
+         * This intentionally removes the additional
+         * actor-validation and identity-protection logic.
          */
+
+        DB::unprepared(<<<'SQL'
 
         CREATE OR REPLACE FUNCTION
         public.aprm_record_membership_event()
@@ -381,7 +516,7 @@ return new class extends Migration
 
         SECURITY DEFINER
 
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog, pg_temp
 
         AS $function$
 
@@ -597,6 +732,10 @@ return new class extends Migration
         REVOKE ALL
         ON FUNCTION public.aprm_record_membership_event()
         FROM PUBLIC;
+
+        REVOKE ALL
+        ON FUNCTION public.aprm_record_membership_event()
+        FROM risk_raymand;
 
         SQL);
     }
