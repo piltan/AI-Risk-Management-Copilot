@@ -132,6 +132,26 @@ Route::middleware([
 
 
                 /*
+                 * Reinvite a revoked or expired membership.
+                 */
+
+                Route::post(
+                    '/{membership_id}/reinvite',
+                    [TenantMembershipController::class, 'reinvite']
+                )->name('tenants.members.reinvite');
+
+
+                /*
+                 * Reactivate a suspended membership.
+                 */
+
+                Route::post(
+                    '/{membership_id}/reactivate',
+                    [TenantMembershipController::class, 'reactivate']
+                )->name('tenants.members.reactivate');
+
+
+                /*
                  * Suspend an active membership.
                  */
 
