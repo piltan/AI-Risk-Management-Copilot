@@ -20,11 +20,9 @@ class GrantRolePermissions
         string $targetRoleId,
         array $permissionCodes
     ): int {
-
         /*
          * 1. Validate input before normalization.
          */
-
         $this->validatePermissionCodes($permissionCodes);
 
         $permissionCodes = array_values(
@@ -35,9 +33,8 @@ class GrantRolePermissions
          * 2. Use the default application connection.
          *
          * This must be the same connection used by
-         * EstablishTenantContext.
+         * EstablishTenantContext and RevokeRolePermissions.
          */
-
         $connection = DB::connection();
 
         return $connection->transaction(
@@ -48,14 +45,11 @@ class GrantRolePermissions
                 $targetRoleId,
                 $permissionCodes
             ): int {
-
                 /*
                  * 3. Serialize RBAC changes within this tenant.
                  *
-                 * Grant and revoke services must use
-                 * the same advisory lock.
+                 * Must match the advisory lock in RevokeRolePermissions.
                  */
-
                 $connection->select(
                     'SELECT pg_advisory_xact_lock(
                         hashtextextended(?, 0)
@@ -66,7 +60,6 @@ class GrantRolePermissions
                 /*
                  * 4. Lock and validate actor role.
                  */
-
                 $actorRole = $connection
                     ->table('tenant_roles')
                     ->where('tenant_id', $tenantId)
@@ -84,7 +77,6 @@ class GrantRolePermissions
                 /*
                  * 5. Load actor permissions.
                  */
-
                 $actorPermissions = $connection
                     ->table('role_permissions')
                     ->join(
@@ -107,7 +99,6 @@ class GrantRolePermissions
                 /*
                  * 6. Verify permission-management authority.
                  */
-
                 abort_unless(
                     in_array(
                         'role.assign_permissions',
@@ -121,7 +112,6 @@ class GrantRolePermissions
                 /*
                  * 7. Lock target role.
                  */
-
                 $targetRole = $connection
                     ->table('tenant_roles')
                     ->where('tenant_id', $tenantId)
@@ -138,14 +128,7 @@ class GrantRolePermissions
 
                 /*
                  * 8. Protect OWNER role.
-                 *
-                 * Tenant ownership is not yet modeled
-                 * independently from the OWNER role.
-                 *
-                 * Therefore OWNER assignments cannot
-                 * be modified through this service.
                  */
-
                 if ($targetRole->role_code === 'OWNER') {
                     abort(
                         403,
@@ -157,7 +140,6 @@ class GrantRolePermissions
                  * 9. Resolve requested permissions
                  * from the global permission catalog.
                  */
-
                 $permissions = $connection
                     ->table('permissions')
                     ->whereIn('code', $permissionCodes)
@@ -180,14 +162,12 @@ class GrantRolePermissions
                 /*
                  * 10. Prevent privilege escalation.
                  *
-                 * The actor can grant only permissions
-                 * that are already assigned to its role.
+                 * Actor can grant only permissions
+                 * already assigned to its own role.
                  */
-
                 foreach ($permissionCodes as $permissionCode) {
-
                     if (
-                        !in_array(
+                        ! in_array(
                             $permissionCode,
                             $actorPermissions,
                             true
@@ -201,15 +181,13 @@ class GrantRolePermissions
                 }
 
                 /*
-                 * 11. Prepare missing assignments.
+                 * 11. Prepare assignment records.
                  */
-
                 $now = now();
 
                 $rows = [];
 
                 foreach ($permissions as $permission) {
-
                     $rows[] = [
                         'id' => (string) Str::uuid(),
                         'tenant_id' => $tenantId,
@@ -227,10 +205,9 @@ class GrantRolePermissions
                 /*
                  * 12. Insert assignments.
                  *
-                 * Existing assignments are ignored
-                 * using the database unique constraint.
+                 * Existing assignments are ignored through
+                 * the database unique constraint.
                  */
-
                 return $connection
                     ->table('role_permissions')
                     ->insertOrIgnore($rows);
@@ -244,7 +221,6 @@ class GrantRolePermissions
     private function validatePermissionCodes(
         array $permissionCodes
     ): void {
-
         if (empty($permissionCodes)) {
             throw ValidationException::withMessages([
                 'permissions' => [
@@ -262,9 +238,8 @@ class GrantRolePermissions
         }
 
         foreach ($permissionCodes as $permissionCode) {
-
             if (
-                !is_string($permissionCode) ||
+                ! is_string($permissionCode) ||
                 preg_match(
                     '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
                     $permissionCode
