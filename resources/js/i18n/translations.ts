@@ -73,6 +73,17 @@ export const translations = {
             aiAssistant: 'دستیار هوشمند ریسک',
             aiDescription: 'تحلیل و پیشنهادهای هوشمند در مراحل بعدی فعال می‌شوند.',
         },
+        
+        riskRegister: {
+            title: 'فهرست ریسک‌ها',
+            description: 'مشاهده، جستجو و مدیریت ریسک‌های سازمان',
+            addRisk: 'ثبت ریسک جدید',
+            total: 'کل ریسک‌ها',
+            allLevels: 'تمام سطوح ریسک',
+            allStatuses: 'تمام وضعیت‌ها',
+            listTitle: 'فهرست ریسک‌های ثبت‌شده',
+            results: 'مورد',
+        },
 
         risk: {
             title: 'مدیریت ریسک',
@@ -205,6 +216,17 @@ export const translations = {
             notStarted: 'Not Started',
             aiAssistant: 'AI Risk Assistant',
             aiDescription: 'Intelligent analysis and recommendations will be enabled in subsequent stages.',
+        },
+        
+        riskRegister: {
+            title: 'Risk Register',
+            description: 'View, search and manage organizational risks',
+            addRisk: 'Add New Risk',
+            total: 'Total Risks',
+            allLevels: 'All Risk Levels',
+            allStatuses: 'All Statuses',
+            listTitle: 'Registered Risks',
+            results: 'Results',
         },
 
         risk: {
