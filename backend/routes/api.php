@@ -6,7 +6,6 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
-use App\Http\Controllers\Api\V1\TenantMembershipController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -24,7 +23,6 @@ Route::get('/v1/health', function () {
         'status' => 'healthy',
     ]);
 })->name('api.health');
-
 
 /*
 |--------------------------------------------------------------------------
@@ -50,7 +48,6 @@ Route::middleware([
             [TenantContextController::class, 'show']
         )->name('tenants.context.show');
 
-
         /*
         |--------------------------------------------------------------------------
         | AI Risk Assessment
@@ -71,9 +68,7 @@ Route::middleware([
                     '/ai/risk-assessment/{analysis_id}',
                     RiskAssessmentStatusController::class
                 )->name('tenants.ai.risk.assessment.status');
-
             });
-
 
         /*
         |--------------------------------------------------------------------------
@@ -86,7 +81,6 @@ Route::middleware([
             [RolePermissionController::class, 'index']
         )->name('tenants.permissions.index');
 
-
         /*
         |--------------------------------------------------------------------------
         | Tenant Roles
@@ -97,17 +91,5 @@ Route::middleware([
             '/roles',
             [TenantRoleController::class, 'index']
         )->name('tenants.roles.index');
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Tenant Memberships
-        |--------------------------------------------------------------------------
-        */
-
-        Route::get(
-            '/memberships',
-            [TenantMembershipController::class, 'index']
-        )->name('tenants.memberships.index');
 
     });
