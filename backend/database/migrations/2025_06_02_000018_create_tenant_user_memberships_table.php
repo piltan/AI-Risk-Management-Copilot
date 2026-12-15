@@ -41,7 +41,7 @@ return new class extends Migration
                 'uq_tenant_memberships_tenant_id'
             );
 
-            // A user can have only one membership per tenant.
+            // One membership per user in each tenant
             $table->unique(
                 ['tenant_id', 'user_id'],
                 'uq_tenant_memberships_tenant_user'
@@ -67,7 +67,15 @@ return new class extends Migration
                 'fk_tenant_memberships_inviter'
             )->references('id')
                 ->on('users')
-                ->setNullOnDelete();
+                ->nullOnDelete();
+
+            // Membership role must exist in the same tenant
+            $table->foreign(
+                ['tenant_id', 'role_code'],
+                'fk_tenant_memberships_role'
+            )->references(['tenant_id', 'role_code'])
+                ->on('tenant_roles')
+                ->restrictOnDelete();
 
             // Indexes
             $table->index(
@@ -86,6 +94,7 @@ return new class extends Migration
             );
         });
 
+        // Status validation
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_status
@@ -99,6 +108,7 @@ return new class extends Migration
             )
         ");
 
+        // Role code validation
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_role
@@ -107,6 +117,7 @@ return new class extends Migration
             )
         ");
 
+        // Expiration validation
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_expiration
@@ -117,6 +128,7 @@ return new class extends Migration
             )
         ");
 
+        // Active memberships must have a joined timestamp
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_joined
@@ -126,6 +138,7 @@ return new class extends Migration
             )
         ");
 
+        // Suspended memberships must have a suspended timestamp
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_suspended
@@ -135,12 +148,43 @@ return new class extends Migration
             )
         ");
 
+        // Revoked memberships must have a revoked timestamp
         DB::statement("
             ALTER TABLE tenant_user_memberships
             ADD CONSTRAINT chk_tenant_memberships_revoked
             CHECK (
                 status <> 'REVOKED'
                 OR revoked_at IS NOT NULL
+            )
+        ");
+
+        // Enable Row Level Security
+        DB::statement("
+            ALTER TABLE tenant_user_memberships
+            ENABLE ROW LEVEL SECURITY
+        ");
+
+        // Force Row Level Security for table owner as well
+        DB::statement("
+            ALTER TABLE tenant_user_memberships
+            FORCE ROW LEVEL SECURITY
+        ");
+
+        // Tenant isolation policy
+        DB::statement("
+            CREATE POLICY tenant_memberships_isolation
+            ON tenant_user_memberships
+            USING (
+                tenant_id = NULLIF(
+                    current_setting('app.tenant_id', true),
+                    ''
+                )::uuid
+            )
+            WITH CHECK (
+                tenant_id = NULLIF(
+                    current_setting('app.tenant_id', true),
+                    ''
+                )::uuid
             )
         ");
     }
