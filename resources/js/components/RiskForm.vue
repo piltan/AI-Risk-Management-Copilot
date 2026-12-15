@@ -1,78 +1,40 @@
 
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
-import { useI18n } from '../i18n'
-
-const { t, locale, direction } = useI18n()
-
-type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
-
-type RiskStatus =
-    | 'open'
-    | 'inProgress'
-    | 'closed'
-    | 'accepted'
-
-type RiskResponse =
-    | 'avoid'
-    | 'mitigate'
-    | 'transfer'
-    | 'accept'
-
-interface RiskFormPayload {
-    id?: string
-    title: string
-    description: string
-    category: string
-    owner: string
-    context: string
-    cause: string
-    consequence: string
-    inherentLikelihood: number
-    inherentImpact: number
-    residualLikelihood: number
-    residualImpact: number
-    targetLikelihood: number
-    targetImpact: number
-    inherentScore: number
-    residualScore: number
-    targetScore: number
-    response: RiskResponse
-    existingControls: string
-    treatmentPlan: string
-    targetDate: string
-    status: RiskStatus
-}
+import { computed, reactive, watch } from 'vue'
+import type {
+    RiskPayload,
+    RiskResponse,
+    RiskStatus,
+} from '../types/risk'
 
 const props = defineProps<{
-    initialData?: Partial<RiskFormPayload>
+    initialData?: Partial<RiskPayload>
 }>()
 
 const emit = defineEmits<{
-    (event: 'save', payload: RiskFormPayload): void
-    (event: 'cancel'): void
+    save: [payload: RiskPayload]
+    cancel: []
 }>()
 
-const form = reactive({
-    id: props.initialData?.id,
-    title: props.initialData?.title ?? '',
-    description: props.initialData?.description ?? '',
-    category: props.initialData?.category ?? '',
-    owner: props.initialData?.owner ?? '',
-    context: props.initialData?.context ?? '',
-    cause: props.initialData?.cause ?? '',
-    consequence: props.initialData?.consequence ?? '',
-    inherentLikelihood: props.initialData?.inherentLikelihood ?? 3,
-    inherentImpact: props.initialData?.inherentImpact ?? 3,
-    residualLikelihood: props.initialData?.residualLikelihood ?? 2,
-    residualImpact: props.initialData?.residualImpact ?? 2,
-    targetLikelihood: props.initialData?.targetLikelihood ?? 1,
-    targetImpact: props.initialData?.targetImpact ?? 2,
-    response: props.initialData?.response ?? 'mitigate' as RiskResponse,
-    existingControls: props.initialData?.existingControls ?? '',
-    treatmentPlan: props.initialData?.treatmentPlan ?? '',
-    targetDate: props.initialData?.targetDate ?? '',
-    status: props.initialData?.status ?? 'open' as RiskStatus,
+const form = reactive<RiskPayload>({
+    title: '',
+    description: '',
+    category: 'operational',
+    owner: '',
+    context: '',
+    cause: '',
+    consequence: '',
+    inherentLikelihood: 3,
+    inherentImpact: 3,
+    residualLikelihood: 2,
+    residualImpact: 2,
+    targetLikelihood: 1,
+    targetImpact: 2,
+    response: 'mitigate',
+    existingControls: '',
+    treatmentPlan: '',
+    targetDate: '',
+    status: 'open',
 })
 
 const errors = reactive({
@@ -81,23 +43,7 @@ const errors = reactive({
     owner: '',
 })
 
-/*
- * موقت برای MVP.
- * آستانه‌ها در نسخه نهایی باید قابل تنظیم
- * برای هر سازمان و مدل ریسک باشند.
- */
-const riskThresholds = {
-    low: 4,
-    medium: 9,
-    high: 16,
-}
-
-function getRiskLevel(score: number): RiskLevel {
-    if (score <= riskThresholds.low) return 'low'
-    if (score <= riskThresholds.medium) return 'medium'
-    if (score <= riskThresholds.high) return 'high'
-    return 'critical'
-}
+const isEditing = computed(() => Boolean(form.id))
 
 const inherentScore = computed(
     () => form.inherentLikelihood * form.inherentImpact
@@ -111,467 +57,596 @@ const targetScore = computed(
     () => form.targetLikelihood * form.targetImpact
 )
 
-const numberFormatter = computed(() =>
-    new Intl.NumberFormat(
-        locale.value === 'fa' ? 'fa-IR' : 'en-US'
-    )
+function getRiskLevel(score: number): string {
+    if (score <= 4) return 'پایین'
+    if (score <= 9) return 'متوسط'
+    if (score <= 16) return 'بالا'
+    return 'بحرانی'
+}
+
+function resetForm(): void {
+    Object.assign(form, {
+        id: undefined,
+        title: '',
+        description: '',
+        category: 'operational',
+        owner: '',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 3,
+        inherentImpact: 3,
+        residualLikelihood: 2,
+        residualImpact: 2,
+        targetLikelihood: 1,
+        targetImpact: 2,
+        response: 'mitigate' as RiskResponse,
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
+        status: 'open' as RiskStatus,
+        createdAt: undefined,
+        updatedAt: undefined,
+    })
+
+    Object.keys(errors).forEach(key => {
+        errors[key as keyof typeof errors] = ''
+    })
+}
+
+function loadInitialData(): void {
+    resetForm()
+
+    if (props.initialData) {
+        Object.assign(form, props.initialData)
+    }
+}
+
+watch(
+    () => props.initialData,
+    loadInitialData,
+    { immediate: true, deep: true }
 )
-
-function formatNumber(value: number): string {
-    return numberFormatter.value.format(value)
-}
-
-function levelLabel(score: number): string {
-    return t(`riskLevels.${getRiskLevel(score)}`)
-}
 
 function validate(): boolean {
     errors.title = ''
     errors.category = ''
     errors.owner = ''
 
+    let valid = true
+
     if (!form.title.trim()) {
-        errors.title = t('riskForm.validation.title')
+        errors.title = 'عنوان ریسک الزامی است.'
+        valid = false
     }
 
-    if (!form.category.trim()) {
-        errors.category = t('riskForm.validation.category')
+    if (!form.category) {
+        errors.category = 'انتخاب دسته‌بندی الزامی است.'
+        valid = false
     }
 
     if (!form.owner.trim()) {
-        errors.owner = t('riskForm.validation.owner')
+        errors.owner = 'تعیین مالک ریسک الزامی است.'
+        valid = false
     }
 
-    return !errors.title && !errors.category && !errors.owner
+    return valid
 }
 
-function saveRisk(): void {
+function submitForm(): void {
     if (!validate()) return
 
-    emit('save', {
+    const payload: RiskPayload = {
         ...form,
         title: form.title.trim(),
-        description: form.description.trim(),
-        category: form.category.trim(),
         owner: form.owner.trim(),
-        context: form.context.trim(),
-        cause: form.cause.trim(),
-        consequence: form.consequence.trim(),
-        existingControls: form.existingControls.trim(),
-        treatmentPlan: form.treatmentPlan.trim(),
-        inherentScore: inherentScore.value,
-        residualScore: residualScore.value,
-        targetScore: targetScore.value,
-    })
+        inherentLikelihood: Number(form.inherentLikelihood),
+        inherentImpact: Number(form.inherentImpact),
+        residualLikelihood: Number(form.residualLikelihood),
+        residualImpact: Number(form.residualImpact),
+        targetLikelihood: Number(form.targetLikelihood),
+        targetImpact: Number(form.targetImpact),
+    }
+
+    emit('save', payload)
 }
 
-const isEditing = computed(() => Boolean(form.id))
+function cancelForm(): void {
+    emit('cancel')
+}
 </script>
 
 <template>
-    <section class="risk-form" :dir="direction">
-        <header class="form-header">
+    <div class="risk-form" dir="rtl">
+        <div class="form-header">
             <div>
-                <h2>
-                    {{ isEditing ? t('riskForm.editTitle') : t('riskForm.createTitle') }}
-                </h2>
-                <p>{{ t('riskForm.description') }}</p>
+                <h2>{{ isEditing ? 'ویرایش ریسک' : 'ثبت ریسک جدید' }}</h2>
+                <p>اطلاعات ریسک را تکمیل و ارزیابی آن را ثبت کنید.</p>
             </div>
 
             <button
                 type="button"
                 class="close-button"
-                @click="emit('cancel')"
+                @click="cancelForm"
+                aria-label="بستن فرم"
             >
                 ×
             </button>
-        </header>
+        </div>
 
-        <form @submit.prevent="saveRisk">
+        <form @submit.prevent="submitForm">
             <section class="form-section">
-                <h3>{{ t('riskForm.basicInformation') }}</h3>
+                <h3>۱. اطلاعات پایه ریسک</h3>
 
                 <div class="form-grid">
-                    <label class="field full">
-                        <span>{{ t('riskForm.title') }} *</span>
+                    <div class="field full-width">
+                        <label for="risk-title">عنوان ریسک *</label>
                         <input
+                            id="risk-title"
                             v-model="form.title"
                             type="text"
-                            maxlength="250"
-                            :placeholder="t('riskForm.titlePlaceholder')"
+                            placeholder="عنوان ریسک را وارد کنید"
                         />
-                        <small v-if="errors.title" class="error">
+                        <span v-if="errors.title" class="error">
                             {{ errors.title }}
-                        </small>
-                    </label>
+                        </span>
+                    </div>
 
-                    <label class="field">
-                        <span>{{ t('riskForm.category') }} *</span>
-                        <input
+                    <div class="field">
+                        <label for="risk-category">دسته‌بندی *</label>
+                        <select
+                            id="risk-category"
                             v-model="form.category"
-                            type="text"
-                            :placeholder="t('riskForm.categoryPlaceholder')"
-                        />
-                        <small v-if="errors.category" class="error">
+                        >
+                            <option value="strategic">استراتژیک</option>
+                            <option value="operational">عملیاتی</option>
+                            <option value="financial">مالی</option>
+                            <option value="compliance">تطبیق و مقررات</option>
+                            <option value="technology">فناوری اطلاعات</option>
+                            <option value="cybersecurity">امنیت سایبری</option>
+                            <option value="legal">حقوقی</option>
+                            <option value="reputational">اعتباری و شهرت</option>
+                            <option value="environmental">محیط‌زیستی</option>
+                            <option value="other">سایر</option>
+                        </select>
+                        <span v-if="errors.category" class="error">
                             {{ errors.category }}
-                        </small>
-                    </label>
+                        </span>
+                    </div>
 
-                    <label class="field">
-                        <span>{{ t('riskForm.owner') }} *</span>
+                    <div class="field">
+                        <label for="risk-owner">مالک ریسک *</label>
                         <input
+                            id="risk-owner"
                             v-model="form.owner"
                             type="text"
-                            :placeholder="t('riskForm.ownerPlaceholder')"
+                            placeholder="نام مسئول ریسک"
                         />
-                        <small v-if="errors.owner" class="error">
+                        <span v-if="errors.owner" class="error">
                             {{ errors.owner }}
-                        </small>
-                    </label>
+                        </span>
+                    </div>
 
-                    <label class="field full">
-                        <span>{{ t('riskForm.descriptionField') }}</span>
-                        <textarea v-model="form.description" rows="3" />
-                    </label>
+                    <div class="field full-width">
+                        <label for="risk-description">شرح ریسک</label>
+                        <textarea
+                            id="risk-description"
+                            v-model="form.description"
+                            rows="3"
+                            placeholder="شرح مختصری از ریسک"
+                        />
+                    </div>
 
-                    <label class="field full">
-                        <span>{{ t('riskForm.context') }}</span>
-                        <textarea v-model="form.context" rows="2" />
-                    </label>
+                    <div class="field full-width">
+                        <label for="risk-context">زمینه و شرایط وقوع</label>
+                        <textarea
+                            id="risk-context"
+                            v-model="form.context"
+                            rows="2"
+                            placeholder="شرایط و زمینه مرتبط با ریسک"
+                        />
+                    </div>
 
-                    <label class="field">
-                        <span>{{ t('riskForm.cause') }}</span>
-                        <textarea v-model="form.cause" rows="2" />
-                    </label>
+                    <div class="field">
+                        <label for="risk-cause">علت یا عوامل ایجاد</label>
+                        <textarea
+                            id="risk-cause"
+                            v-model="form.cause"
+                            rows="2"
+                            placeholder="علل اصلی ایجاد ریسک"
+                        />
+                    </div>
 
-                    <label class="field">
-                        <span>{{ t('riskForm.consequence') }}</span>
-                        <textarea v-model="form.consequence" rows="2" />
-                    </label>
+                    <div class="field">
+                        <label for="risk-consequence">پیامدهای احتمالی</label>
+                        <textarea
+                            id="risk-consequence"
+                            v-model="form.consequence"
+                            rows="2"
+                            placeholder="پیامدهای تحقق ریسک"
+                        />
+                    </div>
                 </div>
             </section>
 
             <section class="form-section">
-                <h3>{{ t('riskForm.assessment') }}</h3>
+                <h3>۲. ارزیابی ریسک ذاتی</h3>
                 <p class="section-description">
-                    {{ t('riskForm.scaleDescription') }}
+                    ارزیابی ریسک پیش از در نظر گرفتن کنترل‌های موجود
                 </p>
 
                 <div class="assessment-grid">
-                    <div class="assessment-card">
-                        <h4>{{ t('riskForm.inherentRisk') }}</h4>
-
-                        <label class="field">
-                            <span>{{ t('risk.probability') }}</span>
-                            <select v-model.number="form.inherentLikelihood">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <label class="field">
-                            <span>{{ t('risk.impact') }}</span>
-                            <select v-model.number="form.inherentImpact">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <div class="score">
-                            <strong>{{ formatNumber(inherentScore) }}</strong>
-                            <span>{{ levelLabel(inherentScore) }}</span>
-                        </div>
+                    <div class="field">
+                        <label for="inherent-likelihood">احتمال وقوع</label>
+                        <select
+                            id="inherent-likelihood"
+                            v-model.number="form.inherentLikelihood"
+                        >
+                            <option :value="1">۱ - بسیار کم</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بسیار زیاد</option>
+                        </select>
                     </div>
 
-                    <div class="assessment-card">
-                        <h4>{{ t('risk.residual') }}</h4>
-
-                        <label class="field">
-                            <span>{{ t('risk.probability') }}</span>
-                            <select v-model.number="form.residualLikelihood">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <label class="field">
-                            <span>{{ t('risk.impact') }}</span>
-                            <select v-model.number="form.residualImpact">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <div class="score">
-                            <strong>{{ formatNumber(residualScore) }}</strong>
-                            <span>{{ levelLabel(residualScore) }}</span>
-                        </div>
+                    <div class="field">
+                        <label for="inherent-impact">شدت اثر</label>
+                        <select
+                            id="inherent-impact"
+                            v-model.number="form.inherentImpact"
+                        >
+                            <option :value="1">۱ - ناچیز</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بحرانی</option>
+                        </select>
                     </div>
 
-                    <div class="assessment-card">
-                        <h4>{{ t('riskForm.targetRisk') }}</h4>
-
-                        <label class="field">
-                            <span>{{ t('risk.probability') }}</span>
-                            <select v-model.number="form.targetLikelihood">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <label class="field">
-                            <span>{{ t('risk.impact') }}</span>
-                            <select v-model.number="form.targetImpact">
-                                <option v-for="n in 5" :key="n" :value="n">
-                                    {{ formatNumber(n) }}
-                                </option>
-                            </select>
-                        </label>
-
-                        <div class="score">
-                            <strong>{{ formatNumber(targetScore) }}</strong>
-                            <span>{{ levelLabel(targetScore) }}</span>
-                        </div>
+                    <div class="score-card">
+                        <span>امتیاز ریسک ذاتی</span>
+                        <strong>{{ inherentScore }}</strong>
+                        <small>{{ getRiskLevel(inherentScore) }}</small>
                     </div>
                 </div>
             </section>
 
             <section class="form-section">
-                <h3>{{ t('riskForm.treatment') }}</h3>
+                <h3>۳. کنترل‌های موجود</h3>
 
-                <div class="form-grid">
-                    <label class="field">
-                        <span>{{ t('riskForm.response') }}</span>
-                        <select v-model="form.response">
-                            <option value="avoid">{{ t('riskForm.avoid') }}</option>
-                            <option value="mitigate">{{ t('riskForm.mitigate') }}</option>
-                            <option value="transfer">{{ t('riskForm.transfer') }}</option>
-                            <option value="accept">{{ t('riskForm.accept') }}</option>
-                        </select>
+                <div class="field">
+                    <label for="existing-controls">
+                        کنترل‌ها و اقدامات فعلی
                     </label>
-
-                    <label class="field">
-                        <span>{{ t('risk.status') }}</span>
-                        <select v-model="form.status">
-                            <option value="open">{{ t('status.open') }}</option>
-                            <option value="inProgress">{{ t('status.inProgress') }}</option>
-                            <option value="closed">{{ t('status.closed') }}</option>
-                            <option value="accepted">{{ t('status.accepted') }}</option>
-                        </select>
-                    </label>
-
-                    <label class="field full">
-                        <span>{{ t('riskForm.existingControls') }}</span>
-                        <textarea v-model="form.existingControls" rows="3" />
-                    </label>
-
-                    <label class="field full">
-                        <span>{{ t('riskForm.treatmentPlan') }}</span>
-                        <textarea v-model="form.treatmentPlan" rows="3" />
-                    </label>
-
-                    <label class="field">
-                        <span>{{ t('riskForm.targetDate') }}</span>
-                        <input v-model="form.targetDate" type="date" />
-                    </label>
+                    <textarea
+                        id="existing-controls"
+                        v-model="form.existingControls"
+                        rows="3"
+                        placeholder="کنترل‌های فعلی سازمان برای مدیریت این ریسک"
+                    />
                 </div>
             </section>
 
-            <footer class="form-actions">
-                <button type="button" class="secondary-button" @click="emit('cancel')">
-                    {{ t('common.cancel') }}
+            <section class="form-section">
+                <h3>۴. ارزیابی ریسک باقیمانده</h3>
+                <p class="section-description">
+                    ارزیابی پس از لحاظ کردن کنترل‌های موجود
+                </p>
+
+                <div class="assessment-grid">
+                    <div class="field">
+                        <label for="residual-likelihood">احتمال وقوع</label>
+                        <select
+                            id="residual-likelihood"
+                            v-model.number="form.residualLikelihood"
+                        >
+                            <option :value="1">۱ - بسیار کم</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بسیار زیاد</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="residual-impact">شدت اثر</label>
+                        <select
+                            id="residual-impact"
+                            v-model.number="form.residualImpact"
+                        >
+                            <option :value="1">۱ - ناچیز</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بحرانی</option>
+                        </select>
+                    </div>
+
+                    <div class="score-card">
+                        <span>امتیاز ریسک باقیمانده</span>
+                        <strong>{{ residualScore }}</strong>
+                        <small>{{ getRiskLevel(residualScore) }}</small>
+                    </div>
+                </div>
+            </section>
+
+            <section class="form-section">
+                <h3>۵. برنامه پاسخ و درمان ریسک</h3>
+
+                <div class="form-grid">
+                    <div class="field">
+                        <label for="risk-response">راهبرد پاسخ</label>
+                        <select id="risk-response" v-model="form.response">
+                            <option value="avoid">اجتناب (Avoid)</option>
+                            <option value="mitigate">کاهش (Mitigate)</option>
+                            <option value="transfer">انتقال (Transfer)</option>
+                            <option value="accept">پذیرش (Accept)</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="risk-status">وضعیت ریسک</label>
+                        <select id="risk-status" v-model="form.status">
+                            <option value="open">باز</option>
+                            <option value="inProgress">در حال اقدام</option>
+                            <option value="closed">بسته‌شده</option>
+                            <option value="accepted">پذیرفته‌شده</option>
+                        </select>
+                    </div>
+
+                    <div class="field full-width">
+                        <label for="treatment-plan">برنامه اقدام و درمان</label>
+                        <textarea
+                            id="treatment-plan"
+                            v-model="form.treatmentPlan"
+                            rows="3"
+                            placeholder="اقدامات موردنیاز برای مدیریت ریسک"
+                        />
+                    </div>
+
+                    <div class="field">
+                        <label for="target-date">مهلت اجرای برنامه</label>
+                        <input
+                            id="target-date"
+                            v-model="form.targetDate"
+                            type="date"
+                        />
+                    </div>
+                </div>
+            </section>
+
+            <section class="form-section">
+                <h3>۶. سطح ریسک هدف</h3>
+                <p class="section-description">
+                    سطح ریسک مورد انتظار پس از اجرای برنامه درمان
+                </p>
+
+                <div class="assessment-grid">
+                    <div class="field">
+                        <label for="target-likelihood">احتمال وقوع هدف</label>
+                        <select
+                            id="target-likelihood"
+                            v-model.number="form.targetLikelihood"
+                        >
+                            <option :value="1">۱ - بسیار کم</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بسیار زیاد</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="target-impact">شدت اثر هدف</label>
+                        <select
+                            id="target-impact"
+                            v-model.number="form.targetImpact"
+                        >
+                            <option :value="1">۱ - ناچیز</option>
+                            <option :value="2">۲ - کم</option>
+                            <option :value="3">۳ - متوسط</option>
+                            <option :value="4">۴ - زیاد</option>
+                            <option :value="5">۵ - بحرانی</option>
+                        </select>
+                    </div>
+
+                    <div class="score-card">
+                        <span>امتیاز ریسک هدف</span>
+                        <strong>{{ targetScore }}</strong>
+                        <small>{{ getRiskLevel(targetScore) }}</small>
+                    </div>
+                </div>
+            </section>
+
+            <div class="form-actions">
+                <button type="button" class="btn-secondary" @click="cancelForm">
+                    انصراف
                 </button>
 
-                <button type="submit" class="primary-button">
-                    {{ t('common.save') }}
+                <button type="submit" class="btn-primary">
+                    {{ isEditing ? 'ذخیره تغییرات' : 'ثبت ریسک' }}
                 </button>
-            </footer>
+            </div>
         </form>
-    </section>
+    </div>
 </template>
 
 <style scoped>
 .risk-form {
     width: 100%;
-    color: #1e293b;
+    color: var(--text-primary, #1e293b);
 }
 
 .form-header {
     display: flex;
-    align-items: flex-start;
     justify-content: space-between;
-    gap: 16px;
+    align-items: flex-start;
     margin-bottom: 24px;
 }
 
 .form-header h2 {
-    margin: 0 0 7px;
-    font-size: 21px;
+    margin: 0 0 6px;
+    font-size: 22px;
 }
 
 .form-header p,
 .section-description {
-    margin: 0;
-    color: #64748b;
+    color: var(--text-secondary, #64748b);
     font-size: 13px;
+    margin: 0;
 }
 
 .close-button {
-    width: 34px;
-    height: 34px;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    background: white;
+    border: 0;
+    background: transparent;
+    font-size: 28px;
+    cursor: pointer;
     color: #64748b;
-    font-size: 24px;
 }
 
 .form-section {
-    margin-bottom: 24px;
-    padding: 22px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border-color, #e2e8f0);
     border-radius: 12px;
-    background: #fff;
+    padding: 20px;
+    margin-bottom: 18px;
+    background: var(--surface-color, #fff);
 }
 
 .form-section h3 {
-    margin: 0 0 18px;
     font-size: 16px;
+    margin: 0 0 18px;
+}
+
+.section-description {
+    margin: -10px 0 18px;
 }
 
 .form-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px;
+    gap: 16px;
+}
+
+.assessment-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    align-items: end;
 }
 
 .field {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
-    color: #475569;
-    font-size: 13px;
 }
 
-.field.full {
+.full-width {
     grid-column: 1 / -1;
+}
+
+.field label {
+    font-size: 13px;
+    font-weight: 600;
 }
 
 .field input,
 .field select,
 .field textarea {
     width: 100%;
-    min-height: 42px;
-    padding: 10px 12px;
-    border: 1px solid #cbd5e1;
+    box-sizing: border-box;
+    border: 1px solid var(--border-color, #cbd5e1);
     border-radius: 8px;
-    background: #fff;
-    color: #1e293b;
-    outline: none;
+    padding: 10px 12px;
+    background: var(--input-background, #fff);
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
 }
 
 .field textarea {
     resize: vertical;
+    min-height: 76px;
 }
 
 .field input:focus,
 .field select:focus,
 .field textarea:focus {
-    border-color: #2563eb;
-    box-shadow: 0 0 0 3px rgb(37 99 235 / 10%);
+    outline: 2px solid #93c5fd;
+    border-color: #3b82f6;
 }
 
 .error {
     color: #dc2626;
+    font-size: 12px;
 }
 
-.assessment-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    margin-top: 18px;
-}
-
-.assessment-card {
+.score-card {
+    min-height: 88px;
+    border-radius: 10px;
+    padding: 12px;
+    background: var(--score-background, #f1f5f9);
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 16px;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    background: #f8fafc;
-}
-
-.assessment-card h4 {
-    margin: 0;
-    font-size: 14px;
-}
-
-.score {
-    display: flex;
+    justify-content: center;
     align-items: center;
-    justify-content: space-between;
-    padding-top: 12px;
-    border-top: 1px solid #e2e8f0;
+    gap: 5px;
 }
 
-.score strong {
-    font-size: 24px;
-    color: #1d4ed8;
-}
-
-.score span {
+.score-card span {
     font-size: 12px;
-    color: #475569;
+    color: var(--text-secondary, #64748b);
+}
+
+.score-card strong {
+    font-size: 26px;
+    line-height: 1.2;
+}
+
+.score-card small {
+    font-size: 12px;
+    color: var(--text-secondary, #64748b);
 }
 
 .form-actions {
     display: flex;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 10px;
-    margin-top: 20px;
+    margin-top: 24px;
 }
 
 .form-actions button {
-    min-width: 110px;
-    padding: 11px 20px;
+    border: 0;
     border-radius: 8px;
-    font-weight: 600;
+    padding: 11px 24px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
 }
 
-.primary-button {
-    border: 1px solid #1d4ed8;
+.btn-primary {
     background: #2563eb;
-    color: #fff;
+    color: white;
 }
 
-.secondary-button {
-    border: 1px solid #cbd5e1;
-    background: #fff;
-    color: #475569;
+.btn-secondary {
+    background: #e2e8f0;
+    color: #334155;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 700px) {
+    .form-grid,
     .assessment-grid {
         grid-template-columns: 1fr;
     }
 
-    .form-grid {
-        grid-template-columns: 1fr;
-    }
-
-    .field.full {
-        grid-column: auto;
-    }
-
     .form-section {
-        padding: 16px;
+        padding: 14px;
+    }
+
+    .form-header h2 {
+        font-size: 19px;
     }
 }
 </style>
