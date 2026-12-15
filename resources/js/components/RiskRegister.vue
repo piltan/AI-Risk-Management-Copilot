@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import RiskForm from './RiskForm.vue'
 import RiskDetails from './RiskDetails.vue'
+import AIRiskAssistant from './AIRiskAssistant.vue'
 import { useRiskStore } from '../stores/riskStore'
 import type { RiskRecord, RiskStatus, RiskPayload } from '../types/risk'
 
@@ -12,8 +13,9 @@ const riskStore = useRiskStore()
 const risks = riskStore.risks
 
 const showForm = ref(false)
+const showAiAssistant = ref(false)
 const selectedRiskId = ref<string | null>(null)
-const editingRisk = ref<RiskRecord | null>(null)
+const editingRisk = ref<Partial<RiskPayload> | null>(null)
 const formKey = ref(0)
 
 const search = ref('')
@@ -83,14 +85,21 @@ function statusLabel(status: RiskStatus): string {
     return t(`status.${status}`)
 }
 
+/* ---------------------------------
+   Risk creation and editing
+---------------------------------- */
+
 function openCreateForm(): void {
     editingRisk.value = null
+    showAiAssistant.value = false
+    selectedRiskId.value = null
     formKey.value++
     showForm.value = true
 }
 
 function openEditForm(risk: RiskRecord): void {
     editingRisk.value = { ...risk }
+    showAiAssistant.value = false
     selectedRiskId.value = null
     formKey.value++
     showForm.value = true
@@ -101,8 +110,43 @@ function closeForm(): void {
     editingRisk.value = null
 }
 
+function saveRisk(payload: RiskPayload): void {
+    riskStore.saveRisk(payload)
+    closeForm()
+}
+
+/* ---------------------------------
+   AI Risk Assistant
+---------------------------------- */
+
+function openAiAssistant(): void {
+    showForm.value = false
+    editingRisk.value = null
+    selectedRiskId.value = null
+    showAiAssistant.value = true
+}
+
+function closeAiAssistant(): void {
+    showAiAssistant.value = false
+}
+
+function applyAiSuggestion(
+    suggestion: Partial<RiskPayload>
+): void {
+    editingRisk.value = { ...suggestion }
+    showAiAssistant.value = false
+    selectedRiskId.value = null
+    formKey.value++
+    showForm.value = true
+}
+
+/* ---------------------------------
+   Risk details
+---------------------------------- */
+
 function openDetails(risk: RiskRecord): void {
     showForm.value = false
+    showAiAssistant.value = false
     editingRisk.value = null
     selectedRiskId.value = risk.id
 }
@@ -111,17 +155,17 @@ function backToList(): void {
     selectedRiskId.value = null
 }
 
-function saveRisk(payload: RiskPayload): void {
-    riskStore.saveRisk(payload)
-    closeForm()
-}
-
 function editSelectedRisk(risk: RiskRecord): void {
     openEditForm(risk)
 }
 
+/* ---------------------------------
+   Risk deletion
+---------------------------------- */
+
 function deleteRisk(id: string): void {
     const confirmed = window.confirm(t('riskRegister.confirmDelete'))
+
     if (!confirmed) return
 
     riskStore.deleteRisk(id)
@@ -143,6 +187,14 @@ function deleteRisk(id: string): void {
             @edit="editSelectedRisk"
         />
 
+        <!-- AI Risk Assistant -->
+        <AIRiskAssistant
+            v-else-if="showAiAssistant"
+            :locale="locale"
+            @apply="applyAiSuggestion"
+            @cancel="closeAiAssistant"
+        />
+
         <!-- Risk Form -->
         <RiskForm
             v-else-if="showForm"
@@ -154,22 +206,43 @@ function deleteRisk(id: string): void {
 
         <!-- Risk Register -->
         <template v-else>
+
             <header class="page-header">
+
                 <div>
                     <h2>{{ t('riskRegister.title') }}</h2>
                     <p>{{ t('riskRegister.description') }}</p>
                 </div>
 
-                <button
-                    type="button"
-                    class="primary-button"
-                    @click="openCreateForm"
-                >
-                    + {{ t('riskRegister.addRisk') }}
-                </button>
+                <div class="header-actions">
+
+                    <button
+                        type="button"
+                        class="ai-button"
+                        @click="openAiAssistant"
+                    >
+                        ✦
+                        {{ locale === 'fa'
+                            ? 'دستیار هوشمند'
+                            : 'AI Assistant'
+                        }}
+                    </button>
+
+                    <button
+                        type="button"
+                        class="primary-button"
+                        @click="openCreateForm"
+                    >
+                        + {{ t('riskRegister.addRisk') }}
+                    </button>
+
+                </div>
+
             </header>
 
+            <!-- Summary -->
             <div class="summary-grid">
+
                 <article class="summary-card">
                     <span>{{ t('riskRegister.total') }}</span>
                     <strong>{{ formatNumber(counts.total) }}</strong>
@@ -189,19 +262,26 @@ function deleteRisk(id: string): void {
                     <span>{{ t('riskLevels.medium') }}</span>
                     <strong>{{ formatNumber(counts.medium) }}</strong>
                 </article>
+
             </div>
 
+            <!-- Risk List -->
             <section class="list-panel">
+
                 <div class="panel-header">
+
                     <h3>{{ t('riskRegister.listTitle') }}</h3>
 
                     <span class="result-count">
                         {{ formatNumber(filteredRisks.length) }}
                         {{ t('riskRegister.results') }}
                     </span>
+
                 </div>
 
+                <!-- Filters -->
                 <div class="filters">
+
                     <input
                         v-model="search"
                         type="search"
@@ -210,24 +290,48 @@ function deleteRisk(id: string): void {
                     />
 
                     <select v-model="selectedLevel">
-                        <option value="all">{{ t('riskRegister.allLevels') }}</option>
-                        <option value="critical">{{ t('riskLevels.critical') }}</option>
-                        <option value="high">{{ t('riskLevels.high') }}</option>
-                        <option value="medium">{{ t('riskLevels.medium') }}</option>
-                        <option value="low">{{ t('riskLevels.low') }}</option>
+                        <option value="all">
+                            {{ t('riskRegister.allLevels') }}
+                        </option>
+                        <option value="critical">
+                            {{ t('riskLevels.critical') }}
+                        </option>
+                        <option value="high">
+                            {{ t('riskLevels.high') }}
+                        </option>
+                        <option value="medium">
+                            {{ t('riskLevels.medium') }}
+                        </option>
+                        <option value="low">
+                            {{ t('riskLevels.low') }}
+                        </option>
                     </select>
 
                     <select v-model="selectedStatus">
-                        <option value="all">{{ t('riskRegister.allStatuses') }}</option>
-                        <option value="open">{{ t('status.open') }}</option>
-                        <option value="inProgress">{{ t('status.inProgress') }}</option>
-                        <option value="closed">{{ t('status.closed') }}</option>
-                        <option value="accepted">{{ t('status.accepted') }}</option>
+                        <option value="all">
+                            {{ t('riskRegister.allStatuses') }}
+                        </option>
+                        <option value="open">
+                            {{ t('status.open') }}
+                        </option>
+                        <option value="inProgress">
+                            {{ t('status.inProgress') }}
+                        </option>
+                        <option value="closed">
+                            {{ t('status.closed') }}
+                        </option>
+                        <option value="accepted">
+                            {{ t('status.accepted') }}
+                        </option>
                     </select>
+
                 </div>
 
+                <!-- Table -->
                 <div class="table-wrapper">
+
                     <table>
+
                         <thead>
                             <tr>
                                 <th>{{ t('risk.code') }}</th>
@@ -243,7 +347,12 @@ function deleteRisk(id: string): void {
                         </thead>
 
                         <tbody>
-                            <tr v-for="risk in filteredRisks" :key="risk.id">
+
+                            <tr
+                                v-for="risk in filteredRisks"
+                                :key="risk.id"
+                            >
+
                                 <td>
                                     <button
                                         type="button"
@@ -265,9 +374,16 @@ function deleteRisk(id: string): void {
                                 </td>
 
                                 <td>{{ risk.category }}</td>
+
                                 <td>{{ risk.owner }}</td>
-                                <td>{{ formatNumber(risk.inherentScore) }}</td>
-                                <td>{{ formatNumber(risk.residualScore) }}</td>
+
+                                <td>
+                                    {{ formatNumber(risk.inherentScore) }}
+                                </td>
+
+                                <td>
+                                    {{ formatNumber(risk.residualScore) }}
+                                </td>
 
                                 <td>
                                     <span
@@ -278,10 +394,13 @@ function deleteRisk(id: string): void {
                                     </span>
                                 </td>
 
-                                <td>{{ statusLabel(risk.status) }}</td>
+                                <td>
+                                    {{ statusLabel(risk.status) }}
+                                </td>
 
                                 <td>
                                     <div class="row-actions">
+
                                         <button
                                             type="button"
                                             class="edit-button"
@@ -297,8 +416,10 @@ function deleteRisk(id: string): void {
                                         >
                                             {{ t('common.delete') }}
                                         </button>
+
                                     </div>
                                 </td>
+
                             </tr>
 
                             <tr v-if="filteredRisks.length === 0">
@@ -306,11 +427,17 @@ function deleteRisk(id: string): void {
                                     {{ t('riskRegister.empty') }}
                                 </td>
                             </tr>
+
                         </tbody>
+
                     </table>
+
                 </div>
+
             </section>
+
         </template>
+
     </section>
 </template>
 
@@ -339,6 +466,13 @@ function deleteRisk(id: string): void {
     font-size: 13px;
 }
 
+.header-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
 .primary-button {
     padding: 11px 18px;
     border: 0;
@@ -347,6 +481,31 @@ function deleteRisk(id: string): void {
     color: #fff;
     font-size: 13px;
     font-weight: 600;
+    cursor: pointer;
+}
+
+.primary-button:hover {
+    background: #1d4ed8;
+}
+
+.ai-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 11px 16px;
+    border: 1px solid #c4b5fd;
+    border-radius: 8px;
+    background: #f5f3ff;
+    color: #6d28d9;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.ai-button:hover {
+    background: #ede9fe;
 }
 
 .summary-grid {
@@ -530,6 +689,7 @@ td {
     border-radius: 6px;
     background: #fff;
     font-size: 11px;
+    cursor: pointer;
 }
 
 .edit-button {
@@ -556,6 +716,14 @@ td {
     .page-header {
         align-items: flex-start;
         flex-direction: column;
+    }
+
+    .header-actions {
+        width: 100%;
+    }
+
+    .header-actions button {
+        flex: 1;
     }
 
     .filters {
