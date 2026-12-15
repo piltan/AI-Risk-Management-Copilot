@@ -6,25 +6,22 @@ import type {
     RiskPayload,
 } from '../types/risk'
 
-import {
-    calculateRiskScore,
-    calculateRiskLevel,
-} from '../types/risk'
+import { enrichRisk } from '../types/risk'
 
-const state = reactive<{
-    risks: RiskRecord[]
-    initialized: boolean
-}>({
-    risks: [],
+const state = reactive({
+    risks: [] as RiskRecord[],
     initialized: false,
 })
 
-function initialize(initialRisks: RiskRecord[] = []): void {
-    if (state.initialized) {
-        return
-    }
+const risks = computed(() => readonly(state.risks))
 
-    state.risks = initialRisks.map(risk => ({ ...risk }))
+function initialize(initialRisks: RiskRecord[] = []): void {
+    if (state.initialized) return
+
+    state.risks = initialRisks.map(risk => ({
+        ...risk,
+    }))
+
     state.initialized = true
 }
 
@@ -32,17 +29,26 @@ function getRiskById(id: string): RiskRecord | undefined {
     return state.risks.find(risk => risk.id === id)
 }
 
+function nextRiskId(): string {
+    const maxNumber = state.risks.reduce((max, risk) => {
+        const number = Number(risk.id.replace('R-', ''))
+        return Number.isFinite(number) ? Math.max(max, number) : max
+    }, 0)
+
+    return `R-${String(maxNumber + 1).padStart(3, '0')}`
+}
+
 function createRisk(payload: RiskPayload): RiskRecord {
     const now = new Date().toISOString()
 
-    const risk: RiskRecord = {
+    const risk = enrichRisk({
         ...payload,
-        id: payload.id || crypto.randomUUID(),
+        id: payload.id || nextRiskId(),
         createdAt: now,
         updatedAt: now,
-    }
+    })
 
-    state.risks.push(risk)
+    state.risks.unshift(risk)
 
     return risk
 }
@@ -51,23 +57,19 @@ function updateRisk(
     id: string,
     payload: Partial<RiskPayload>
 ): RiskRecord | undefined {
-    const index = state.risks.findIndex(
-        risk => risk.id === id
-    )
+    const index = state.risks.findIndex(risk => risk.id === id)
 
-    if (index === -1) {
-        return undefined
-    }
+    if (index === -1) return undefined
 
     const current = state.risks[index]
 
-    const updated: RiskRecord = {
+    const updated = enrichRisk({
         ...current,
         ...payload,
         id,
         createdAt: current.createdAt,
         updatedAt: new Date().toISOString(),
-    }
+    })
 
     state.risks[index] = updated
 
@@ -83,13 +85,9 @@ function saveRisk(payload: RiskPayload): RiskRecord {
 }
 
 function deleteRisk(id: string): boolean {
-    const index = state.risks.findIndex(
-        risk => risk.id === id
-    )
+    const index = state.risks.findIndex(risk => risk.id === id)
 
-    if (index === -1) {
-        return false
-    }
+    if (index === -1) return false
 
     state.risks.splice(index, 1)
 
@@ -100,47 +98,30 @@ function getScore(
     risk: RiskRecord,
     type: 'inherent' | 'residual' | 'target'
 ): number {
-    if (type === 'inherent') {
-        return calculateRiskScore(
-            risk.inherentLikelihood,
-            risk.inherentImpact
-        )
-    }
+    if (type === 'inherent') return risk.inherentScore
+    if (type === 'target') return risk.targetScore
 
-    if (type === 'target') {
-        return calculateRiskScore(
-            risk.targetLikelihood,
-            risk.targetImpact
-        )
-    }
-
-    return calculateRiskScore(
-        risk.residualLikelihood,
-        risk.residualImpact
-    )
+    return risk.residualScore
 }
 
 const totalRisks = computed(() => state.risks.length)
 
 const criticalRisks = computed(() =>
-    state.risks.filter(
-        risk => calculateRiskLevel(getScore(risk, 'residual')) === 'critical'
-    ).length
+    state.risks.filter(risk => risk.residualScore > 16).length
 )
 
 const highRisks = computed(() =>
     state.risks.filter(
-        risk => calculateRiskLevel(getScore(risk, 'residual')) === 'high'
+        risk => risk.residualScore > 9 && risk.residualScore <= 16
     ).length
 )
 
 export function useRiskStore() {
     return {
-        risks: readonly(state.risks),
+        risks,
         totalRisks,
         criticalRisks,
         highRisks,
-
         initialize,
         getRiskById,
         getScore,
