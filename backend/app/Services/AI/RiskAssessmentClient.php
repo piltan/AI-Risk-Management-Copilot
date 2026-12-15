@@ -18,25 +18,59 @@ class RiskAssessmentClient
      */
     public function assess(array $payload): Response
     {
+        /*
+         * 1. Load service configuration.
+         */
+
         $baseUrl = rtrim(
             (string) config('ai.risk_service.url'),
             '/'
         );
 
-        $token = (string) config('ai.risk_service.token');
+        $token = (string) config(
+            'ai.risk_service.token'
+        );
 
         $timeout = (int) config(
             'ai.risk_service.timeout',
             70
         );
 
-        if ($baseUrl === '' || $token === '') {
+        $connectTimeout = (int) config(
+            'ai.risk_service.connect_timeout',
+            10
+        );
+
+        /*
+         * 2. Validate configuration.
+         */
+
+        if (
+            $baseUrl === '' ||
+            $token === '' ||
+            !filter_var($baseUrl, FILTER_VALIDATE_URL)
+        ) {
             throw new RuntimeException(
-                'AI service configuration is incomplete.'
+                'AI service configuration is incomplete or invalid.'
             );
         }
 
+        if (
+            $timeout < 1 ||
+            $connectTimeout < 1 ||
+            $connectTimeout > $timeout
+        ) {
+            throw new RuntimeException(
+                'AI service timeout configuration is invalid.'
+            );
+        }
+
+        /*
+         * 3. Send authenticated request.
+         */
+
         return Http::baseUrl($baseUrl)
+            ->connectTimeout($connectTimeout)
             ->timeout($timeout)
             ->withHeaders([
                 'X-Service-Token' => $token,
