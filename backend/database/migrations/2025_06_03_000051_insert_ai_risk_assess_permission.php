@@ -4,6 +4,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 return new class extends Migration
 {
@@ -23,8 +24,26 @@ return new class extends Migration
 
     public function down(): void
     {
-        DB::table('permissions')
+        $permission = DB::table('permissions')
             ->where('code', 'ai.risk.assess')
+            ->first(['id']);
+
+        if (!$permission) {
+            return;
+        }
+
+        $isAssigned = DB::table('role_permissions')
+            ->where('permission_id', $permission->id)
+            ->exists();
+
+        if ($isAssigned) {
+            throw new RuntimeException(
+                'Cannot rollback ai.risk.assess because it is assigned to one or more tenant roles.'
+            );
+        }
+
+        DB::table('permissions')
+            ->where('id', $permission->id)
             ->delete();
     }
 };
