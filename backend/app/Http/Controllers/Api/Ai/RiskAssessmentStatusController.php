@@ -14,7 +14,20 @@ class RiskAssessmentStatusController extends Controller
     public function __invoke(Request $request): JsonResponse
     {
         /*
-         * 1. Resolve tenant and analysis identifiers.
+         * 1. Resolve authenticated user.
+         */
+
+        $user = $request->user();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        /*
+         * 2. Resolve and validate identifiers.
          */
 
         $tenantId = $request->route('tenant_id');
@@ -33,15 +46,19 @@ class RiskAssessmentStatusController extends Controller
         }
 
         /*
-         * 2. Retrieve the analysis within the current tenant.
+         * 3. Retrieve only the authenticated user's analysis
+         * within the current tenant.
          *
-         * Tenant RLS and tenant middleware provide the
-         * security boundary.
+         * Tenant RLS remains an additional security boundary.
          */
 
         $analysis = AiRiskAnalysis::query()
             ->where('id', $analysisId)
             ->where('tenant_id', $tenantId)
+            ->where(
+                'requested_by',
+                $user->getAuthIdentifier()
+            )
             ->first();
 
         if (!$analysis) {
@@ -52,8 +69,25 @@ class RiskAssessmentStatusController extends Controller
         }
 
         /*
-         * 3. Return status and expose the result only
-         * after successful completion.
+         * 4. Validate analysis status.
+         */
+
+        $allowedStatuses = [
+            'queued',
+            'processing',
+            'completed',
+            'failed',
+        ];
+
+        if (!in_array($analysis->status, $allowedStatuses, true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid analysis status.',
+            ], 500);
+        }
+
+        /*
+         * 5. Build response.
          */
 
         $data = [
@@ -74,14 +108,13 @@ class RiskAssessmentStatusController extends Controller
         }
 
         /*
-         * 4. Prevent caching of analysis information.
+         * 6. Return response without caching.
          */
 
-        return response()
-            ->json([
-                'success' => true,
-                'data' => $data,
-            ])
+        return response()->json([
+            'success' => true,
+            'data' => $data,
+        ])
             ->header('Cache-Control', 'no-store, private')
             ->header('Pragma', 'no-cache');
     }
