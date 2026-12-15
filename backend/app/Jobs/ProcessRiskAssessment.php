@@ -42,11 +42,8 @@ class ProcessRiskAssessment implements ShouldQueue
         RiskAnalysisValidator $validator
     ): void {
         /*
-         * Step 1:
-         * Atomically claim a queued analysis.
-         *
-         * Only queued records can be claimed.
-         * This prevents concurrent duplicate processing.
+         * 1. Atomically claim the analysis.
+         * Only queued analyses can be claimed.
          */
 
         $input = $tenantContextRunner->run(
@@ -82,15 +79,14 @@ class ProcessRiskAssessment implements ShouldQueue
 
         try {
             /*
-             * Step 2:
-             * Call the AI service outside the database transaction.
+             * 2. Call AI outside the database transaction.
              */
 
             $response = $client->assess($input);
 
             if (!$response->successful()) {
                 throw new RuntimeException(
-                    'AI risk assessment service returned an unsuccessful response.'
+                    'AI service returned an unsuccessful response.'
                 );
             }
 
@@ -98,20 +94,18 @@ class ProcessRiskAssessment implements ShouldQueue
 
             if (!is_array($responseData)) {
                 throw new RuntimeException(
-                    'AI risk assessment response is invalid.'
+                    'AI service returned an invalid response.'
                 );
             }
 
             /*
-             * Step 3:
-             * Validate untrusted AI output.
+             * 3. Validate AI output.
              */
 
             $validatedResult = $validator->validate($responseData);
 
             /*
-             * Step 4:
-             * Revalidate permission and persist the result.
+             * 4. Revalidate permission and save result.
              */
 
             $tenantContextRunner->run(
@@ -128,7 +122,7 @@ class ProcessRiskAssessment implements ShouldQueue
 
                     if ($analysis->status !== 'processing') {
                         throw new RuntimeException(
-                            'Analysis is no longer in processing state.'
+                            'Analysis is no longer processing.'
                         );
                     }
 
@@ -140,15 +134,10 @@ class ProcessRiskAssessment implements ShouldQueue
                     ]);
                 }
             );
-
         } catch (Throwable $exception) {
-
             /*
-             * Step 5:
-             * Requeue a failed attempt only if the user still
-             * has a valid tenant context and permission.
-             *
-             * Never bypass authorization to update the record.
+             * 5. Return the analysis to queued state
+             * only if the original user still has permission.
              */
 
             try {
@@ -169,10 +158,9 @@ class ProcessRiskAssessment implements ShouldQueue
                             ]);
                     }
                 );
-            } catch (Throwable $requeueFailure) {
+            } catch (Throwable $recoveryException) {
                 /*
-                 * Do not bypass RLS or permission checks.
-                 * The original exception remains the job failure.
+                 * Never bypass tenant authorization or RLS.
                  */
             }
 
@@ -181,7 +169,7 @@ class ProcessRiskAssessment implements ShouldQueue
     }
 
     /**
-     * Handle a job that exhausted its retry attempts.
+     * Handle exhausted queue retries.
      */
     public function failed(?Throwable $exception): void
     {
@@ -205,9 +193,8 @@ class ProcessRiskAssessment implements ShouldQueue
             );
         } catch (Throwable $failure) {
             /*
-             * Never bypass tenant authorization or RLS.
-             * A separate audited system-level failure transition
-             * is required if the user's permission has been revoked.
+             * A separate audited recovery mechanism is needed
+             * if authorization has been revoked.
              */
         }
     }
