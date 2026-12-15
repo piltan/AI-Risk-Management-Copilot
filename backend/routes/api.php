@@ -9,41 +9,27 @@ use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\TenantMembershipController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
-
+use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
 
 /*
 |--------------------------------------------------------------------------
-| API Health Check
+| API Health
 |--------------------------------------------------------------------------
-|
-| Public endpoint.
-| Does not require authentication or tenant context.
-|
 */
 
 Route::get('/v1/health', function () {
-
     return response()->json([
-        'status' => 'ok',
-        'service' => 'AI-Powered Risk Management System',
-        'version' => '1.0.0',
+        'success' => true,
+        'service' => 'api',
+        'status' => 'healthy',
     ]);
-
 })->name('api.health');
 
 
 /*
 |--------------------------------------------------------------------------
-| Version 1 - Tenant Protected API
+| Tenant Scoped API
 |--------------------------------------------------------------------------
-|
-| Security execution order:
-|
-| 1. auth:sanctum
-| 2. tenant.context
-| 3. tenant.permission (where required)
-| 4. Controller
-|
 */
 
 Route::middleware([
@@ -69,137 +55,59 @@ Route::middleware([
         |--------------------------------------------------------------------------
         | AI Risk Assessment
         |--------------------------------------------------------------------------
-        |
-        | Laravel securely proxies the request to the FastAPI service.
-        |
         */
 
-        Route::post(
-            '/ai/risk-assessment',
-            RiskAssessmentController::class
-        )
-            ->middleware('tenant.permission:ai.risk.assess')
-            ->name('tenants.ai.risk.assessment');
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Role Permission Management
-        |--------------------------------------------------------------------------
-        */
-
-        Route::prefix('roles/{role_id}')
+        Route::middleware('tenant.permission:ai.risk.assess')
             ->group(function () {
 
+                // Submit a new risk assessment request.
+                Route::post(
+                    '/ai/risk-assessment',
+                    RiskAssessmentController::class
+                )->name('tenants.ai.risk.assessment');
+
+                // Retrieve assessment status and completed result.
                 Route::get(
-                    '/permissions',
-                    [RolePermissionController::class, 'index']
-                )
-                    ->middleware('tenant.permission:role.view')
-                    ->name('tenants.roles.permissions.index');
-
-                Route::post(
-                    '/permissions',
-                    [RolePermissionController::class, 'store']
-                )
-                    ->middleware(
-                        'tenant.permission:role.assign_permissions'
-                    )
-                    ->name('tenants.roles.permissions.store');
-
-                Route::delete(
-                    '/permissions',
-                    [RolePermissionController::class, 'destroy']
-                )
-                    ->middleware(
-                        'tenant.permission:role.assign_permissions'
-                    )
-                    ->name('tenants.roles.permissions.destroy');
+                    '/ai/risk-assessment/{analysis_id}',
+                    RiskAssessmentStatusController::class
+                )->name('tenants.ai.risk.assessment.status');
 
             });
 
 
         /*
         |--------------------------------------------------------------------------
-        | Tenant Membership Management
+        | Role Permissions
         |--------------------------------------------------------------------------
         */
 
-        Route::prefix('members')
-            ->middleware([
-                'tenant.permission:user.manage',
-            ])
-            ->group(function () {
-
-                /*
-                 * Invite a user.
-                 */
-
-                Route::post(
-                    '/invitations',
-                    [TenantMembershipController::class, 'invite']
-                )->name('tenants.members.invite');
+        Route::get(
+            '/permissions',
+            [RolePermissionController::class, 'index']
+        )->name('tenants.permissions.index');
 
 
-                /*
-                 * Activate an invited membership.
-                 */
+        /*
+        |--------------------------------------------------------------------------
+        | Tenant Roles
+        |--------------------------------------------------------------------------
+        */
 
-                Route::post(
-                    '/{membership_id}/activate',
-                    [TenantMembershipController::class, 'activate']
-                )->name('tenants.members.activate');
-
-
-                /*
-                 * Reinvite a revoked or expired membership.
-                 */
-
-                Route::post(
-                    '/{membership_id}/reinvite',
-                    [TenantMembershipController::class, 'reinvite']
-                )->name('tenants.members.reinvite');
+        Route::get(
+            '/roles',
+            [TenantRoleController::class, 'index']
+        )->name('tenants.roles.index');
 
 
-                /*
-                 * Reactivate a suspended membership.
-                 */
+        /*
+        |--------------------------------------------------------------------------
+        | Tenant Memberships
+        |--------------------------------------------------------------------------
+        */
 
-                Route::post(
-                    '/{membership_id}/reactivate',
-                    [TenantMembershipController::class, 'reactivate']
-                )->name('tenants.members.reactivate');
-
-
-                /*
-                 * Suspend an active membership.
-                 */
-
-                Route::post(
-                    '/{membership_id}/suspend',
-                    [TenantMembershipController::class, 'suspend']
-                )->name('tenants.members.suspend');
-
-
-                /*
-                 * Assign or change a member's role.
-                 */
-
-                Route::put(
-                    '/{membership_id}/role',
-                    [TenantRoleController::class, 'store']
-                )->name('tenants.members.role.update');
-
-
-                /*
-                 * Revoke a member's membership.
-                 */
-
-                Route::delete(
-                    '/{membership_id}',
-                    [TenantMembershipController::class, 'destroy']
-                )->name('tenants.members.destroy');
-
-            });
+        Route::get(
+            '/memberships',
+            [TenantMembershipController::class, 'index']
+        )->name('tenants.memberships.index');
 
     });
