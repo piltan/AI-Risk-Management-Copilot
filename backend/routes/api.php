@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
+use App\Http\Controllers\Api\V1\RiskController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -57,18 +58,64 @@ Route::middleware([
         Route::middleware('tenant.permission:ai.risk.assess')
             ->group(function () {
 
-                // Submit a new risk assessment request.
                 Route::post(
                     '/ai/risk-assessment',
                     RiskAssessmentController::class
                 )->name('tenants.ai.risk.assessment');
 
-                // Retrieve assessment status and completed result.
                 Route::get(
                     '/ai/risk-assessment/{analysis_id}',
                     RiskAssessmentStatusController::class
                 )->name('tenants.ai.risk.assessment.status');
             });
+
+        /*
+        |--------------------------------------------------------------------------
+        | Risk Register
+        |--------------------------------------------------------------------------
+        */
+
+        Route::middleware('tenant.permission:risk.view')
+            ->group(function () {
+
+                Route::get(
+                    '/risks',
+                    [RiskController::class, 'index']
+                )->name('tenants.risks.index');
+
+                Route::get(
+                    '/risks/{risk_id}',
+                    [RiskController::class, 'show']
+                )->name('tenants.risks.show');
+            });
+
+        Route::post(
+            '/risks',
+            [RiskController::class, 'store']
+        )
+            ->middleware('tenant.permission:risk.create')
+            ->name('tenants.risks.store');
+
+        Route::put(
+            '/risks/{risk_id}',
+            [RiskController::class, 'update']
+        )
+            ->middleware('tenant.permission:risk.update')
+            ->name('tenants.risks.update');
+
+        Route::patch(
+            '/risks/{risk_id}/owner',
+            [RiskController::class, 'assignOwner']
+        )
+            ->middleware('tenant.permission:risk.assign')
+            ->name('tenants.risks.assign-owner');
+
+        Route::delete(
+            '/risks/{risk_id}',
+            [RiskController::class, 'destroy']
+        )
+            ->middleware('tenant.permission:risk.delete')
+            ->name('tenants.risks.destroy');
 
         /*
         |--------------------------------------------------------------------------
