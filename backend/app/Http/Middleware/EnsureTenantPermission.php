@@ -7,6 +7,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 
 class EnsureTenantPermission
@@ -18,8 +19,7 @@ class EnsureTenantPermission
     ): Response {
 
         /*
-         * Step 1:
-         * Resolve authenticated user.
+         * 1. Resolve authenticated user.
          */
 
         $user = Auth::user();
@@ -32,9 +32,16 @@ class EnsureTenantPermission
 
         $userId = (string) $user->getAuthIdentifier();
 
+        abort_unless(
+            Str::isUuid($userId),
+            401,
+            'Invalid authenticated user.'
+        );
+
+        $userId = strtolower($userId);
+
         /*
-         * Step 2:
-         * Read trusted tenant context.
+         * 2. Read trusted tenant context.
          */
 
         $tenantId = $request->attributes->get('tenant_id');
@@ -49,22 +56,21 @@ class EnsureTenantPermission
             is_string($tenantId) &&
             is_string($membershipId) &&
             is_string($roleCode) &&
-            $tenantId !== '' &&
-            $membershipId !== '' &&
-            $roleCode !== '',
+            Str::isUuid($tenantId) &&
+            Str::isUuid($membershipId) &&
+            preg_match(
+                '/\A[A-Z][A-Z0-9_]{1,49}\z/',
+                $roleCode
+            ) === 1,
             403,
             'Valid tenant context is required.'
         );
 
+        $tenantId = strtolower($tenantId);
+        $membershipId = strtolower($membershipId);
+
         /*
-         * Step 3:
-         * Validate permission identifier.
-         *
-         * Supports codes such as:
-         * risk.view
-         * risk.assess
-         * risk_model.view
-         * role.assign_permissions
+         * 3. Validate permission identifier.
          */
 
         abort_unless(
@@ -77,18 +83,24 @@ class EnsureTenantPermission
         );
 
         /*
-         * Step 4:
-         * Use the same database connection as tenant context.
+         * 4. Resolve the current database connection.
+         *
+         * This must be the same connection and transaction
+         * established by EstablishTenantContext.
          */
 
         $connection = DB::connection();
 
+        abort_unless(
+            $connection->transactionLevel() > 0,
+            500,
+            'Tenant database context is not active.'
+        );
+
         /*
-         * Step 5:
-         * Verify active membership, active role
-         * and assigned permission.
+         * 5. Verify active membership, role and permission.
          *
-         * RLS policies remain enforced by PostgreSQL.
+         * PostgreSQL RLS policies remain enforced.
          */
 
         $hasPermission = $connection
@@ -147,6 +159,11 @@ class EnsureTenantPermission
             )
 
             ->where(
+                'memberships.role_code',
+                $roleCode
+            )
+
+            ->where(
                 'memberships.status',
                 'ACTIVE'
             )
@@ -181,8 +198,7 @@ class EnsureTenantPermission
             ->exists();
 
         /*
-         * Step 6:
-         * Reject unauthorized requests.
+         * 6. Reject unauthorized requests.
          */
 
         abort_unless(
@@ -192,8 +208,7 @@ class EnsureTenantPermission
         );
 
         /*
-         * Step 7:
-         * Continue request.
+         * 7. Continue request.
          */
 
         return $next($request);
