@@ -1,11 +1,6 @@
 
 import { computed, reactive, readonly } from 'vue'
-
-import type {
-    RiskRecord,
-    RiskPayload,
-} from '../types/risk'
-
+import type { RiskRecord, RiskPayload } from '../types/risk'
 import { enrichRisk } from '../types/risk'
 
 const state = reactive({
@@ -18,10 +13,7 @@ const risks = computed(() => readonly(state.risks))
 function initialize(initialRisks: RiskRecord[] = []): void {
     if (state.initialized) return
 
-    state.risks = initialRisks.map(risk => ({
-        ...risk,
-    }))
-
+    state.risks = initialRisks.map(risk => ({ ...risk }))
     state.initialized = true
 }
 
@@ -49,7 +41,6 @@ function createRisk(payload: RiskPayload): RiskRecord {
     })
 
     state.risks.unshift(risk)
-
     return risk
 }
 
@@ -58,11 +49,9 @@ function updateRisk(
     payload: Partial<RiskPayload>
 ): RiskRecord | undefined {
     const index = state.risks.findIndex(risk => risk.id === id)
-
     if (index === -1) return undefined
 
     const current = state.risks[index]
-
     const updated = enrichRisk({
         ...current,
         ...payload,
@@ -72,7 +61,6 @@ function updateRisk(
     })
 
     state.risks[index] = updated
-
     return updated
 }
 
@@ -86,11 +74,9 @@ function saveRisk(payload: RiskPayload): RiskRecord {
 
 function deleteRisk(id: string): boolean {
     const index = state.risks.findIndex(risk => risk.id === id)
-
     if (index === -1) return false
 
     state.risks.splice(index, 1)
-
     return true
 }
 
@@ -100,18 +86,17 @@ function getScore(
 ): number {
     if (type === 'inherent') return risk.inherentScore
     if (type === 'target') return risk.targetScore
-
     return risk.residualScore
 }
 
 const totalRisks = computed(() => state.risks.length)
 
-const criticalRisks = computed(() =>
-    state.risks.filter(risk => risk.residualScore > 16).length
+const criticalRisks = computed(
+    () => state.risks.filter(risk => risk.residualScore > 16).length
 )
 
-const highRisks = computed(() =>
-    state.risks.filter(
+const highRisks = computed(
+    () => state.risks.filter(
         risk => risk.residualScore > 9 && risk.residualScore <= 16
     ).length
 )
