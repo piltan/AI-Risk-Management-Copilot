@@ -29,7 +29,18 @@ class EstablishTenantContext
         }
 
         /*
-         * 2. Resolve tenant from route.
+         * 2. Validate global user status.
+         *
+         * The authenticated user model must expose is_active.
+         * Fail closed when the attribute is missing or false.
+         */
+
+        if (!(bool) $user->is_active) {
+            abort(403, 'The authenticated user account is inactive.');
+        }
+
+        /*
+         * 3. Resolve tenant from route.
          */
 
         $tenant = $request->route('tenant')
@@ -48,7 +59,7 @@ class EstablishTenantContext
         $tenantId = strtolower($tenantId);
 
         /*
-         * 3. Validate authenticated user identifier.
+         * 4. Validate authenticated user identifier.
          */
 
         $userId = (string) $user->id;
@@ -60,7 +71,7 @@ class EstablishTenantContext
         $userId = strtolower($userId);
 
         /*
-         * 4. Load and validate tenant context secret.
+         * 5. Load and validate tenant context secret.
          */
 
         $secretBase64 = config('tenant_context.secret');
@@ -80,7 +91,7 @@ class EstablishTenantContext
         }
 
         /*
-         * 5. Validate context TTL.
+         * 6. Validate context TTL.
          */
 
         $ttl = (int) config('tenant_context.ttl', 240);
@@ -92,7 +103,7 @@ class EstablishTenantContext
         }
 
         /*
-         * 6. Generate signed tenant context.
+         * 7. Generate signed tenant context.
          */
 
         $expiresAt = time() + $ttl;
@@ -114,7 +125,7 @@ class EstablishTenantContext
         );
 
         /*
-         * 7. Establish tenant context and validate membership.
+         * 8. Establish tenant context and validate membership.
          *
          * All operations execute inside the same transaction
          * and on the same database connection.
@@ -131,7 +142,7 @@ class EstablishTenantContext
         ) {
 
             /*
-             * 7.1. Set transaction-local security context.
+             * 8.1. Set transaction-local security context.
              */
 
             DB::select(
@@ -151,7 +162,7 @@ class EstablishTenantContext
             );
 
             /*
-             * 7.2. Find active membership for this user
+             * 8.2. Find active membership for this user
              *      within the selected tenant.
              */
 
@@ -180,7 +191,7 @@ class EstablishTenantContext
             }
 
             /*
-             * 7.3. Validate that the assigned role exists
+             * 8.3. Validate that the assigned role exists
              *      and is active in the same tenant.
              */
 
@@ -198,7 +209,7 @@ class EstablishTenantContext
             }
 
             /*
-             * 7.4. Populate trusted request attributes.
+             * 8.4. Populate trusted request attributes.
              *
              * EnsureTenantPermission consumes these attributes.
              */
@@ -219,7 +230,7 @@ class EstablishTenantContext
             );
 
             /*
-             * 7.5. Continue request processing.
+             * 8.5. Continue request processing.
              *
              * Downstream middleware and controllers execute
              * within the same transaction and tenant context.
