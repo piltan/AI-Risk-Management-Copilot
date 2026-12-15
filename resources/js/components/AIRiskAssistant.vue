@@ -1,9 +1,15 @@
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import type { RiskPayload } from '../types/risk'
 
 type Locale = 'fa' | 'en'
+
+type AnalysisStatus =
+    | 'queued'
+    | 'processing'
+    | 'completed'
+    | 'failed'
 
 interface RiskAnalysis {
     title: string
@@ -22,8 +28,30 @@ interface RiskAnalysis {
     assumptions: string[]
 }
 
+interface ApiResponse<T> {
+    success: boolean
+    data: T
+    message?: string
+}
+
+interface AnalysisSubmission {
+    id: string
+    status: AnalysisStatus
+}
+
+interface AnalysisStatusResponse {
+    id: string
+    status: AnalysisStatus
+    result?: RiskAnalysis
+    error?: {
+        code: string
+        message: string
+    }
+}
+
 const props = withDefaults(defineProps<{
     locale?: Locale
+    tenantId: string
 }>(), {
     locale: 'fa',
 })
@@ -40,6 +68,12 @@ const context = ref('')
 const analysis = ref<RiskAnalysis | null>(null)
 const loading = ref(false)
 const error = ref('')
+const queueStatus = ref<AnalysisStatus | null>(null)
+
+const POLLING_INTERVAL = 3000
+const MAX_POLL_ATTEMPTS = 100
+
+let abortController: AbortController | null = null
 
 const labels = computed(() => isFa.value ? {
     title: 'دستیار هوشمند ارزیابی ریسک',
@@ -50,6 +84,10 @@ const labels = computed(() => isFa.value ? {
     contextPlaceholder: 'اطلاعات تکمیلی درباره فرایند، سامانه یا واحد سازمانی...',
     analyze: 'تحلیل ریسک با هوش مصنوعی',
     analyzing: 'در حال تحلیل...',
+    queued: 'در صف انتظار برای تحلیل...',
+    processing: 'هوش مصنوعی در حال تحلیل ریسک است...',
+    completed: 'تحلیل با موفقیت تکمیل شد.',
+    failed: 'تحلیل ریسک ناموفق بود.',
     result: 'نتیجه تحلیل پیشنهادی',
     cause: 'علل و عوامل ایجاد',
     consequence: 'پیامدهای احتمالی',
@@ -62,16 +100,18 @@ const labels = computed(() => isFa.value ? {
     likelihood: 'احتمال وقوع',
     impact: 'شدت اثر',
     score: 'امتیاز ریسک',
-    category: 'دسته‌بندی',
     warning: 'این خروجی پیشنهادی است و باید توسط کارشناس بررسی و تأیید شود.',
     empty: 'پس از تحلیل، پیشنهادهای دستیار در این قسمت نمایش داده می‌شوند.',
     required: 'ابتدا شرح ریسک را وارد کنید.',
+    missingTenant: 'شناسه سازمان فعال مشخص نیست.',
     serviceError: 'سرویس هوش مصنوعی در دسترس نیست یا هنوز راه‌اندازی نشده است.',
+    timeout: 'زمان انتظار برای دریافت نتیجه به پایان رسید. لطفاً وضعیت را دوباره بررسی کنید.',
+    invalidResponse: 'پاسخ دریافتی از سرویس معتبر نیست.',
     low: 'پایین',
     medium: 'متوسط',
     high: 'بالا',
     critical: 'بحرانی',
-} : {
+}) : {
     title: 'AI Risk Assessment Assistant',
     subtitle: 'Describe the risk to receive a structured assessment.',
     description: 'Initial risk description',
@@ -80,6 +120,10 @@ const labels = computed(() => isFa.value ? {
     contextPlaceholder: 'Additional information about the process, system, or department...',
     analyze: 'Analyze with AI',
     analyzing: 'Analyzing...',
+    queued: 'Waiting in the analysis queue...',
+    processing: 'AI is analyzing the risk...',
+    completed: 'Analysis completed successfully.',
+    failed: 'Risk analysis failed.',
     result: 'Suggested assessment',
     cause: 'Causes and drivers',
     consequence: 'Potential consequences',
@@ -92,11 +136,13 @@ const labels = computed(() => isFa.value ? {
     likelihood: 'Likelihood',
     impact: 'Impact',
     score: 'Risk score',
-    category: 'Category',
     warning: 'This is an AI-generated suggestion and requires expert review and approval.',
     empty: 'The assistant results will appear here after analysis.',
     required: 'Please enter a risk description first.',
+    missingTenant: 'The active tenant identifier is missing.',
     serviceError: 'The AI service is unavailable or has not been configured yet.',
+    timeout: 'The result polling time has expired. Please check the request again.',
+    invalidResponse: 'The response received from the service is invalid.',
     low: 'Low',
     medium: 'Medium',
     high: 'High',
@@ -105,6 +151,7 @@ const labels = computed(() => isFa.value ? {
 
 const score = computed(() => {
     if (!analysis.value) return 0
+
     return analysis.value.likelihood * analysis.value.impact
 })
 
@@ -112,54 +159,63 @@ const riskLevel = computed(() => {
     if (score.value <= 4) return labels.value.low
     if (score.value <= 9) return labels.value.medium
     if (score.value <= 16) return labels.value.high
+
     return labels.value.critical
 })
 
-async function analyze(): Promise<void> {
-    error.value = ''
-    analysis.value = null
+const queueStatusLabel = computed(() => {
+    if (!queueStatus.value) return ''
 
-    if (!description.value.trim()) {
-        error.value = labels.value.required
-        return
+    switch (queueStatus.value) {
+        case 'queued':
+            return labels.value.queued
+
+        case 'processing':
+            return labels.value.processing
+
+        case 'completed':
+            return labels.value.completed
+
+        case 'failed':
+            return labels.value.failed
     }
+})
 
-    loading.value = true
+function getCsrfToken(): string {
+    return document.querySelector<HTMLMetaElement>(
+        'meta[name="csrf-token"]'
+    )?.content ?? ''
+}
 
-    try {
-        const response = await fetch('/api/ai/risk-assessment', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN':
-                    document.querySelector<HTMLMetaElement>(
-                        'meta[name="csrf-token"]'
-                    )?.content ?? '',
-            },
-            credentials: 'same-origin',
-            body: JSON.stringify({
-                description: description.value.trim(),
-                context: context.value.trim(),
-                locale: props.locale,
-            }),
-        })
+function getApiBaseUrl(): string {
+    return `/api/v1/tenants/${encodeURIComponent(props.tenantId)}/ai/risk-assessment`
+}
 
-        if (!response.ok) {
-            throw new Error(`AI service returned ${response.status}`)
+function isAbortError(err: unknown): boolean {
+    return err instanceof DOMException && err.name === 'AbortError'
+}
+
+function waitForNextPoll(signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(new DOMException('Request aborted', 'AbortError'))
+            return
         }
 
-        const result = await response.json()
-        analysis.value = result.data as RiskAnalysis
+        const timer = window.setTimeout(() => {
+            signal.removeEventListener('abort', handleAbort)
+            resolve()
+        }, POLLING_INTERVAL)
 
-        validateAnalysis(analysis.value)
-    } catch (err) {
-        console.error('AI risk assessment failed:', err)
-        error.value = labels.value.serviceError
-    } finally {
-        loading.value = false
-    }
+        function handleAbort(): void {
+            window.clearTimeout(timer)
+            signal.removeEventListener('abort', handleAbort)
+
+            reject(new DOMException('Request aborted', 'AbortError'))
+        }
+
+        signal.addEventListener('abort', handleAbort, { once: true })
+    })
 }
 
 function validateAnalysis(result: RiskAnalysis): void {
@@ -171,19 +227,225 @@ function validateAnalysis(result: RiskAnalysis): void {
         result.impact >= 1 &&
         result.impact <= 5
 
-    if (!validScore) {
-        analysis.value = null
-        throw new Error('Invalid likelihood or impact in AI response')
-    }
+    const validResponse = [
+        'avoid',
+        'mitigate',
+        'transfer',
+        'accept',
+    ].includes(result.response)
+
+    const validConfidence =
+        typeof result.confidence === 'number' &&
+        result.confidence >= 0 &&
+        result.confidence <= 100
 
     if (
-        !result.title ||
-        !result.description ||
-        !Array.isArray(result.recommendedControls)
+        !result ||
+        typeof result.title !== 'string' ||
+        !result.title.trim() ||
+        typeof result.description !== 'string' ||
+        !result.description.trim() ||
+        typeof result.category !== 'string' ||
+        !result.category.trim() ||
+        typeof result.context !== 'string' ||
+        typeof result.cause !== 'string' ||
+        typeof result.consequence !== 'string' ||
+        typeof result.existingControls !== 'string' ||
+        typeof result.treatmentPlan !== 'string' ||
+        !validScore ||
+        !validResponse ||
+        !validConfidence ||
+        !Array.isArray(result.recommendedControls) ||
+        !Array.isArray(result.assumptions)
     ) {
-        analysis.value = null
         throw new Error('Invalid AI response structure')
     }
+}
+
+async function submitAnalysis(
+    signal: AbortSignal
+): Promise<AnalysisSubmission> {
+    const response = await fetch(getApiBaseUrl(), {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRF-TOKEN': getCsrfToken(),
+        },
+        credentials: 'same-origin',
+        signal,
+        body: JSON.stringify({
+            description: description.value.trim(),
+            context: context.value.trim(),
+            locale: props.locale,
+        }),
+    })
+
+    if (response.status !== 202) {
+        throw new Error(`Analysis submission failed: ${response.status}`)
+    }
+
+    const result = await response.json() as ApiResponse<AnalysisSubmission>
+
+    if (
+        !result.success ||
+        !result.data ||
+        typeof result.data.id !== 'string' ||
+        !result.data.id ||
+        !['queued', 'processing'].includes(result.data.status)
+    ) {
+        throw new Error('Invalid analysis submission response')
+    }
+
+    return result.data
+}
+
+async function fetchAnalysisStatus(
+    analysisId: string,
+    signal: AbortSignal
+): Promise<AnalysisStatusResponse> {
+    const response = await fetch(
+        `${getApiBaseUrl()}/${encodeURIComponent(analysisId)}`,
+        {
+            method: 'GET',
+            headers: {
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRF-TOKEN': getCsrfToken(),
+            },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal,
+        }
+    )
+
+    if (!response.ok) {
+        throw new Error(`Status request failed: ${response.status}`)
+    }
+
+    const result = await response.json() as ApiResponse<AnalysisStatusResponse>
+
+    if (
+        !result.success ||
+        !result.data ||
+        result.data.id !== analysisId ||
+        ![
+            'queued',
+            'processing',
+            'completed',
+            'failed',
+        ].includes(result.data.status)
+    ) {
+        throw new Error('Invalid analysis status response')
+    }
+
+    return result.data
+}
+
+async function pollAnalysis(
+    analysisId: string,
+    signal: AbortSignal
+): Promise<RiskAnalysis> {
+    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+        await waitForNextPoll(signal)
+
+        const statusResult = await fetchAnalysisStatus(
+            analysisId,
+            signal
+        )
+
+        queueStatus.value = statusResult.status
+
+        if (statusResult.status === 'completed') {
+            if (!statusResult.result) {
+                throw new Error('Completed analysis has no result')
+            }
+
+            validateAnalysis(statusResult.result)
+
+            return statusResult.result
+        }
+
+        if (statusResult.status === 'failed') {
+            throw new Error('AI analysis failed')
+        }
+    }
+
+    throw new Error('Analysis polling timeout')
+}
+
+async function analyze(): Promise<void> {
+    error.value = ''
+    analysis.value = null
+    queueStatus.value = null
+
+    if (!description.value.trim()) {
+        error.value = labels.value.required
+        return
+    }
+
+    if (!props.tenantId || !props.tenantId.trim()) {
+        error.value = labels.value.missingTenant
+        return
+    }
+
+    abortController?.abort()
+
+    const controller = new AbortController()
+    abortController = controller
+
+    loading.value = true
+
+    try {
+        const submission = await submitAnalysis(controller.signal)
+
+        queueStatus.value = submission.status
+
+        const result = await pollAnalysis(
+            submission.id,
+            controller.signal
+        )
+
+        analysis.value = result
+    } catch (err) {
+        if (isAbortError(err)) {
+            return
+        }
+
+        console.error('AI risk assessment failed:', err)
+
+        if (
+            err instanceof Error &&
+            err.message === 'Analysis polling timeout'
+        ) {
+            error.value = labels.value.timeout
+        } else if (
+            err instanceof Error &&
+            err.message === 'AI analysis failed'
+        ) {
+            error.value = labels.value.serviceError
+        } else {
+            error.value = labels.value.serviceError
+        }
+    } finally {
+        if (abortController === controller) {
+            abortController = null
+            loading.value = false
+        }
+    }
+}
+
+function stopAnalysis(): void {
+    abortController?.abort()
+    abortController = null
+    loading.value = false
+    queueStatus.value = null
+}
+
+function cancel(): void {
+    stopAnalysis()
+    emit('cancel')
 }
 
 function applySuggestion(): void {
@@ -201,11 +463,11 @@ function applySuggestion(): void {
         inherentLikelihood: result.likelihood,
         inherentImpact: result.impact,
 
-        // این مقادیر باید پس از بررسی کنترل‌های موجود توسط کاربر تأیید شوند.
+        // Residual risk must be reviewed after existing controls.
         residualLikelihood: result.likelihood,
         residualImpact: result.impact,
 
-        // سطح هدف فعلاً برابر ارزیابی اولیه است و باید توسط کاربر تعیین شود.
+        // Target risk must be confirmed by the user.
         targetLikelihood: result.likelihood,
         targetImpact: result.impact,
 
@@ -218,12 +480,17 @@ function applySuggestion(): void {
         status: 'open',
     })
 }
+
+onBeforeUnmount(() => {
+    stopAnalysis()
+})
 </script>
 
 <template>
     <div class="ai-assistant" :dir="isFa ? 'rtl' : 'ltr'">
         <header class="assistant-header">
             <div class="assistant-icon">✦</div>
+
             <div>
                 <h2>{{ labels.title }}</h2>
                 <p>{{ labels.subtitle }}</p>
@@ -233,6 +500,7 @@ function applySuggestion(): void {
         <section class="input-panel">
             <div class="field">
                 <label>{{ labels.description }} *</label>
+
                 <textarea
                     v-model="description"
                     rows="5"
@@ -243,6 +511,7 @@ function applySuggestion(): void {
 
             <div class="field">
                 <label>{{ labels.context }}</label>
+
                 <textarea
                     v-model="context"
                     rows="3"
@@ -260,7 +529,21 @@ function applySuggestion(): void {
                 {{ loading ? labels.analyzing : labels.analyze }}
             </button>
 
-            <p v-if="error" class="error-message">
+            <div
+                v-if="loading && queueStatus"
+                class="queue-status"
+                role="status"
+                aria-live="polite"
+            >
+                <span class="loading-indicator"></span>
+                {{ queueStatusLabel }}
+            </div>
+
+            <p
+                v-if="error"
+                class="error-message"
+                role="alert"
+            >
                 {{ error }}
             </p>
         </section>
@@ -275,6 +558,7 @@ function applySuggestion(): void {
             <template v-else>
                 <div class="risk-summary">
                     <h4>{{ analysis.title }}</h4>
+
                     <p>{{ analysis.description }}</p>
 
                     <div class="score-grid">
@@ -282,10 +566,12 @@ function applySuggestion(): void {
                             <span>{{ labels.likelihood }}</span>
                             <strong>{{ analysis.likelihood }}/5</strong>
                         </div>
+
                         <div class="score-item">
                             <span>{{ labels.impact }}</span>
                             <strong>{{ analysis.impact }}/5</strong>
                         </div>
+
                         <div class="score-item">
                             <span>{{ labels.score }}</span>
                             <strong>{{ score }} - {{ riskLevel }}</strong>
@@ -310,6 +596,7 @@ function applySuggestion(): void {
 
                 <div class="result-section">
                     <h4>{{ labels.controls }}</h4>
+
                     <ul>
                         <li
                             v-for="(item, index) in analysis.recommendedControls"
@@ -325,8 +612,12 @@ function applySuggestion(): void {
                     <p>{{ analysis.treatmentPlan }}</p>
                 </div>
 
-                <div class="result-section" v-if="analysis.assumptions?.length">
+                <div
+                    v-if="analysis.assumptions?.length"
+                    class="result-section"
+                >
                     <h4>{{ labels.assumptions }}</h4>
+
                     <ul>
                         <li
                             v-for="(item, index) in analysis.assumptions"
@@ -353,7 +644,11 @@ function applySuggestion(): void {
         </section>
 
         <footer class="assistant-footer">
-            <button type="button" class="back-button" @click="emit('cancel')">
+            <button
+                type="button"
+                class="back-button"
+                @click="cancel"
+            >
                 {{ labels.cancel }}
             </button>
         </footer>
@@ -444,6 +739,31 @@ function applySuggestion(): void {
 .analyze-button:disabled {
     opacity: 0.6;
     cursor: wait;
+}
+
+.queue-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 15px;
+    color: var(--text-secondary, #64748b);
+    font-size: 13px;
+}
+
+.loading-indicator {
+    width: 15px;
+    height: 15px;
+    border: 2px solid #ddd6fe;
+    border-top-color: #6d28d9;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 .result-panel h3 {
