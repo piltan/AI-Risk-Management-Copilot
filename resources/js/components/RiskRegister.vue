@@ -4,136 +4,12 @@ import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import RiskForm from './RiskForm.vue'
 import RiskDetails from './RiskDetails.vue'
+import { useRiskStore } from '../stores/riskStore'
+import type { RiskRecord, RiskStatus, RiskPayload } from '../types/risk'
 
 const { t, locale, direction } = useI18n()
-
-type RiskLevel = 'critical' | 'high' | 'medium' | 'low'
-type RiskStatus = 'open' | 'inProgress' | 'closed' | 'accepted'
-type RiskResponse = 'avoid' | 'mitigate' | 'transfer' | 'accept'
-
-interface RiskRecord {
-    id: string
-    title: string
-    description: string
-    category: string
-    owner: string
-    context: string
-    cause: string
-    consequence: string
-    inherentLikelihood: number
-    inherentImpact: number
-    residualLikelihood: number
-    residualImpact: number
-    targetLikelihood: number
-    targetImpact: number
-    inherentScore: number
-    residualScore: number
-    targetScore: number
-    response: RiskResponse
-    existingControls: string
-    treatmentPlan: string
-    targetDate: string
-    status: RiskStatus
-}
-
-const risks = ref<RiskRecord[]>([
-    {
-        id: 'R-001',
-        title: 'Unauthorized access to information',
-        description: 'Unauthorized access to sensitive organizational information.',
-        category: 'Information Security',
-        owner: 'IT Department',
-        context: '',
-        cause: '',
-        consequence: '',
-        inherentLikelihood: 5,
-        inherentImpact: 4,
-        residualLikelihood: 4,
-        residualImpact: 5,
-        targetLikelihood: 2,
-        targetImpact: 3,
-        inherentScore: 20,
-        residualScore: 20,
-        targetScore: 6,
-        response: 'mitigate',
-        existingControls: '',
-        treatmentPlan: '',
-        targetDate: '',
-        status: 'open',
-    },
-    {
-        id: 'R-002',
-        title: 'Disruption of critical services',
-        description: 'Interruption of essential business services.',
-        category: 'Business Continuity',
-        owner: 'Operations',
-        context: '',
-        cause: '',
-        consequence: '',
-        inherentLikelihood: 4,
-        inherentImpact: 4,
-        residualLikelihood: 2,
-        residualImpact: 4,
-        targetLikelihood: 2,
-        targetImpact: 2,
-        inherentScore: 16,
-        residualScore: 8,
-        targetScore: 4,
-        response: 'mitigate',
-        existingControls: '',
-        treatmentPlan: '',
-        targetDate: '',
-        status: 'inProgress',
-    },
-    {
-        id: 'R-003',
-        title: 'Vendor dependency',
-        description: 'Dependency on critical third-party providers.',
-        category: 'Operational',
-        owner: 'Procurement',
-        context: '',
-        cause: '',
-        consequence: '',
-        inherentLikelihood: 4,
-        inherentImpact: 3,
-        residualLikelihood: 3,
-        residualImpact: 3,
-        targetLikelihood: 2,
-        targetImpact: 2,
-        inherentScore: 12,
-        residualScore: 9,
-        targetScore: 4,
-        response: 'mitigate',
-        existingControls: '',
-        treatmentPlan: '',
-        targetDate: '',
-        status: 'open',
-    },
-    {
-        id: 'R-004',
-        title: 'Non-compliance with requirements',
-        description: 'Failure to comply with applicable requirements.',
-        category: 'Compliance',
-        owner: 'Compliance',
-        context: '',
-        cause: '',
-        consequence: '',
-        inherentLikelihood: 2,
-        inherentImpact: 3,
-        residualLikelihood: 2,
-        residualImpact: 2,
-        targetLikelihood: 1,
-        targetImpact: 2,
-        inherentScore: 6,
-        residualScore: 4,
-        targetScore: 2,
-        response: 'mitigate',
-        existingControls: '',
-        treatmentPlan: '',
-        targetDate: '',
-        status: 'closed',
-    },
-])
+const riskStore = useRiskStore()
+const risks = riskStore.risks
 
 const showForm = ref(false)
 const selectedRiskId = ref<string | null>(null)
@@ -148,16 +24,10 @@ const selectedRisk = computed(() =>
     risks.value.find(risk => risk.id === selectedRiskId.value) ?? null
 )
 
-const riskThresholds = {
-    low: 4,
-    medium: 9,
-    high: 16,
-}
-
-function getRiskLevel(score: number): RiskLevel {
-    if (score <= riskThresholds.low) return 'low'
-    if (score <= riskThresholds.medium) return 'medium'
-    if (score <= riskThresholds.high) return 'high'
+function getRiskLevel(score: number): string {
+    if (score <= 4) return 'low'
+    if (score <= 9) return 'medium'
+    if (score <= 16) return 'high'
     return 'critical'
 }
 
@@ -241,30 +111,8 @@ function backToList(): void {
     selectedRiskId.value = null
 }
 
-function saveRisk(payload: Omit<RiskRecord, 'id'> & { id?: string }): void {
-    if (payload.id) {
-        const index = risks.value.findIndex(
-            risk => risk.id === payload.id
-        )
-
-        if (index !== -1) {
-            risks.value[index] = {
-                ...payload,
-                id: payload.id,
-            }
-        }
-    } else {
-        const nextNumber = risks.value.reduce((max, risk) => {
-            const number = Number(risk.id.replace('R-', ''))
-            return Number.isFinite(number) ? Math.max(max, number) : max
-        }, 0) + 1
-
-        risks.value.unshift({
-            ...payload,
-            id: `R-${String(nextNumber).padStart(3, '0')}`,
-        })
-    }
-
+function saveRisk(payload: RiskPayload): void {
+    riskStore.saveRisk(payload)
     closeForm()
 }
 
@@ -274,10 +122,9 @@ function editSelectedRisk(risk: RiskRecord): void {
 
 function deleteRisk(id: string): void {
     const confirmed = window.confirm(t('riskRegister.confirmDelete'))
-
     if (!confirmed) return
 
-    risks.value = risks.value.filter(risk => risk.id !== id)
+    riskStore.deleteRisk(id)
 
     if (selectedRiskId.value === id) {
         selectedRiskId.value = null
