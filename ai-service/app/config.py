@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     ai_temperature: float = Field(default=0.2, ge=0, le=2)
     ai_max_tokens: int = Field(default=2500, ge=500, le=8000)
 
+    # Shared secret used only for Laravel-to-FastAPI communication.
+    service_token: str = ""
+
     allowed_origins: str = (
         "http://localhost:8000,http://127.0.0.1:8000"
     )
