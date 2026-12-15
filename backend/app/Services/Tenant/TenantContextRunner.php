@@ -63,7 +63,7 @@ class TenantContextRunner
 
         if ($ttl < 30 || $ttl > 300) {
             throw new RuntimeException(
-                'Tenant context TTL must be between 30 and 300 seconds.'
+                'Tenant context TTL is invalid.'
             );
         }
 
@@ -96,6 +96,11 @@ class TenantContextRunner
             $permission,
             $callback
         ) {
+
+            /*
+             * 1. Establish transaction-local tenant context.
+             */
+
             $connection->select(
                 "SELECT
                     set_config('app.tenant_id', ?, true),
@@ -111,6 +116,29 @@ class TenantContextRunner
                     $signature,
                 ]
             );
+
+            /*
+             * 2. Validate global user account status.
+             *
+             * This check is intentionally performed inside
+             * the established database context.
+             */
+
+            $activeUser = $connection
+                ->table('users')
+                ->where('id', $userId)
+                ->where('is_active', true)
+                ->exists();
+
+            if (!$activeUser) {
+                throw new AuthorizationException(
+                    'The user account is inactive or unavailable.'
+                );
+            }
+
+            /*
+             * 3. Validate active tenant membership.
+             */
 
             $membership = $connection
                 ->table('tenant_user_memberships')
@@ -140,6 +168,10 @@ class TenantContextRunner
                 );
             }
 
+            /*
+             * 4. Validate active tenant role.
+             */
+
             $roleExists = $connection
                 ->table('tenant_roles')
                 ->where('tenant_id', $tenantId)
@@ -152,6 +184,10 @@ class TenantContextRunner
                     'The tenant role is invalid or inactive.'
                 );
             }
+
+            /*
+             * 5. Validate requested permission.
+             */
 
             $hasPermission = $connection
                 ->table('tenant_user_memberships as memberships')
@@ -192,7 +228,10 @@ class TenantContextRunner
                 ->where('memberships.id', $membership->id)
                 ->where('memberships.tenant_id', $tenantId)
                 ->where('memberships.user_id', $userId)
-                ->where('memberships.role_code', $membership->role_code)
+                ->where(
+                    'memberships.role_code',
+                    $membership->role_code
+                )
                 ->where('memberships.status', 'ACTIVE')
                 ->where(function ($query) {
                     $query->whereNull('memberships.expires_at')
@@ -211,6 +250,12 @@ class TenantContextRunner
                     'The user does not have the required permission.'
                 );
             }
+
+            /*
+             * 6. Execute the database callback.
+             *
+             * External API calls must remain outside this transaction.
+             */
 
             return $callback($membership);
         });
