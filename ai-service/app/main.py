@@ -1,5 +1,5 @@
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
@@ -7,6 +7,7 @@ from app.schemas import (
     RiskAssessmentRequest,
     RiskAssessmentResponse,
 )
+from app.security import require_service_token
 from app.services.risk_assessment import (
     AIServiceError,
     assess_risk,
@@ -16,10 +17,6 @@ from app.services.risk_assessment import (
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
-    description=(
-        "AI-powered Enterprise Risk Management "
-        "and GRC assessment service."
-    ),
     debug=settings.app_debug,
 )
 
@@ -45,6 +42,7 @@ async def health_check():
 @app.post(
     "/api/v1/risk-assessment",
     response_model=RiskAssessmentResponse,
+    dependencies=[Depends(require_service_token)],
 )
 async def risk_assessment(
     request: RiskAssessmentRequest,
@@ -59,12 +57,12 @@ async def risk_assessment(
 
     except AIServiceError as exc:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=503,
             detail=str(exc),
         ) from exc
 
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred.",
+            status_code=500,
+            detail="An unexpected AI service error occurred.",
         ) from exc
