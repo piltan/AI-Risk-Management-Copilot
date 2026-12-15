@@ -43,11 +43,12 @@ class ProcessRiskAssessment implements ShouldQueue
     ): void {
         /*
          * Step 1:
-         * Revalidate tenant membership and permission.
-         * Mark the analysis as processing.
+         * Atomically claim a queued analysis.
          *
-         * The callback contains database operations only.
+         * Only queued records can be claimed.
+         * This prevents concurrent duplicate processing.
          */
+
         $input = $tenantContextRunner->run(
             $this->tenantId,
             $this->userId,
@@ -60,17 +61,14 @@ class ProcessRiskAssessment implements ShouldQueue
                     ->lockForUpdate()
                     ->firstOrFail();
 
-                if ($analysis->status === 'completed') {
-                    return null;
-                }
-
-                if ($analysis->status === 'failed') {
+                if ($analysis->status !== 'queued') {
                     return null;
                 }
 
                 $analysis->update([
                     'status' => 'processing',
                     'started_at' => now(),
+                    'completed_at' => null,
                     'error_code' => null,
                 ]);
 
@@ -82,58 +80,104 @@ class ProcessRiskAssessment implements ShouldQueue
             return;
         }
 
-        /*
-         * Step 2:
-         * Call the AI service outside any database transaction.
-         */
-        $response = $client->assess($input);
+        try {
+            /*
+             * Step 2:
+             * Call the AI service outside the database transaction.
+             */
 
-        if (!$response->successful()) {
-            throw new RuntimeException(
-                'AI risk assessment service returned an unsuccessful response.'
-            );
-        }
+            $response = $client->assess($input);
 
-        $responseData = $response->json('data');
-
-        if (!is_array($responseData)) {
-            throw new RuntimeException(
-                'AI risk assessment response is invalid.'
-            );
-        }
-
-        $validatedResult = $validator->validate($responseData);
-
-        /*
-         * Step 3:
-         * Revalidate permission and persist the result.
-         */
-        $tenantContextRunner->run(
-            $this->tenantId,
-            $this->userId,
-            'ai.risk.assess',
-            function () use ($validatedResult) {
-                $analysis = AiRiskAnalysis::query()
-                    ->where('id', $this->analysisId)
-                    ->where('tenant_id', $this->tenantId)
-                    ->where('requested_by', $this->userId)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if ($analysis->status !== 'processing') {
-                    throw new RuntimeException(
-                        'Analysis is no longer in processing state.'
-                    );
-                }
-
-                $analysis->update([
-                    'status' => 'completed',
-                    'result' => $validatedResult,
-                    'error_code' => null,
-                    'completed_at' => now(),
-                ]);
+            if (!$response->successful()) {
+                throw new RuntimeException(
+                    'AI risk assessment service returned an unsuccessful response.'
+                );
             }
-        );
+
+            $responseData = $response->json('data');
+
+            if (!is_array($responseData)) {
+                throw new RuntimeException(
+                    'AI risk assessment response is invalid.'
+                );
+            }
+
+            /*
+             * Step 3:
+             * Validate untrusted AI output.
+             */
+
+            $validatedResult = $validator->validate($responseData);
+
+            /*
+             * Step 4:
+             * Revalidate permission and persist the result.
+             */
+
+            $tenantContextRunner->run(
+                $this->tenantId,
+                $this->userId,
+                'ai.risk.assess',
+                function () use ($validatedResult) {
+                    $analysis = AiRiskAnalysis::query()
+                        ->where('id', $this->analysisId)
+                        ->where('tenant_id', $this->tenantId)
+                        ->where('requested_by', $this->userId)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if ($analysis->status !== 'processing') {
+                        throw new RuntimeException(
+                            'Analysis is no longer in processing state.'
+                        );
+                    }
+
+                    $analysis->update([
+                        'status' => 'completed',
+                        'result' => $validatedResult,
+                        'error_code' => null,
+                        'completed_at' => now(),
+                    ]);
+                }
+            );
+
+        } catch (Throwable $exception) {
+
+            /*
+             * Step 5:
+             * Requeue a failed attempt only if the user still
+             * has a valid tenant context and permission.
+             *
+             * Never bypass authorization to update the record.
+             */
+
+            try {
+                $tenantContextRunner->run(
+                    $this->tenantId,
+                    $this->userId,
+                    'ai.risk.assess',
+                    function () {
+                        AiRiskAnalysis::query()
+                            ->where('id', $this->analysisId)
+                            ->where('tenant_id', $this->tenantId)
+                            ->where('requested_by', $this->userId)
+                            ->where('status', 'processing')
+                            ->update([
+                                'status' => 'queued',
+                                'started_at' => null,
+                                'error_code' => null,
+                            ]);
+                    }
+                );
+            } catch (Throwable $requeueFailure) {
+                /*
+                 * Do not bypass RLS or permission checks.
+                 * The original exception remains the job failure.
+                 */
+            }
+
+            throw $exception;
+        }
     }
 
     /**
@@ -161,9 +205,9 @@ class ProcessRiskAssessment implements ShouldQueue
             );
         } catch (Throwable $failure) {
             /*
-             * Do not expose internal exception details.
-             * If permission has been revoked, the worker must not
-             * bypass authorization merely to update the analysis.
+             * Never bypass tenant authorization or RLS.
+             * A separate audited system-level failure transition
+             * is required if the user's permission has been revoked.
              */
         }
     }
