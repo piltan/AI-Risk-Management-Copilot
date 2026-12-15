@@ -34,33 +34,6 @@ Route::get('/v1/health', function () {
 
 /*
 |--------------------------------------------------------------------------
-| AI Risk Assessment
-|--------------------------------------------------------------------------
-|
-| Security execution order:
-|
-| 1. auth:sanctum
-| 2. tenant.context
-| 3. tenant.permission
-| 4. RiskAssessmentController
-|
-| Laravel acts as the secure gateway between the frontend
-| and the independent FastAPI AI service.
-|
-*/
-
-Route::middleware([
-    'auth:sanctum',
-    'tenant.context',
-    'tenant.permission:ai.risk.assess',
-])->post(
-    '/ai/risk-assessment',
-    RiskAssessmentController::class
-)->name('ai.risk.assessment');
-
-
-/*
-|--------------------------------------------------------------------------
 | Version 1 - Tenant Protected API
 |--------------------------------------------------------------------------
 |
@@ -90,6 +63,23 @@ Route::middleware([
             '/context',
             [TenantContextController::class, 'show']
         )->name('tenants.context.show');
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | AI Risk Assessment
+        |--------------------------------------------------------------------------
+        |
+        | Laravel securely proxies the request to the FastAPI service.
+        |
+        */
+
+        Route::post(
+            '/ai/risk-assessment',
+            RiskAssessmentController::class
+        )
+            ->middleware('tenant.permission:ai.risk.assess')
+            ->name('tenants.ai.risk.assessment');
 
 
         /*
