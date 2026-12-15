@@ -1,56 +1,151 @@
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from './i18n'
 import LanguageSwitcher from './components/LanguageSwitcher.vue'
+import RiskRegister from './components/RiskRegister.vue'
+import RiskMatrix from './components/RiskMatrix.vue'
+import RiskAnalytics from './components/RiskAnalytics.vue'
+import { useRiskStore } from './stores/riskStore'
+import type { RiskRecord } from './types/risk'
+import { calculateRiskLevel } from './types/risk'
 
 const { locale, direction, t } = useI18n()
-
 const activeMenu = ref('dashboard')
+const riskStore = useRiskStore()
 
-const menu = computed(() => [
-    { id: 'dashboard', label: t('navigation.dashboard'), icon: '▦' },
-    { id: 'risks', label: t('navigation.risks'), icon: '◈' },
-    { id: 'assessments', label: t('navigation.assessment'), icon: '◎' },
-    { id: 'controls', label: t('navigation.controls'), icon: '◉' },
-    { id: 'reports', label: t('navigation.reports'), icon: '▤' },
-    { id: 'users', label: t('navigation.users'), icon: '♙' },
-])
-
-const risks = computed(() => [
+const initialRisks: RiskRecord[] = [
     {
         id: 'R-001',
-        title: t('sampleRisks.unauthorizedAccess'),
-        category: t('sampleRisks.informationSecurity'),
-        score: 20,
-        level: 'critical',
+        title: 'Unauthorized access to information',
+        description: 'Unauthorized access to sensitive organizational information.',
+        category: 'Information Security',
+        owner: 'IT Department',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 5,
+        inherentImpact: 4,
+        residualLikelihood: 4,
+        residualImpact: 5,
+        targetLikelihood: 2,
+        targetImpact: 3,
+        inherentScore: 20,
+        residualScore: 20,
+        targetScore: 6,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
+        status: 'open',
     },
     {
         id: 'R-002',
-        title: t('sampleRisks.serviceDisruption'),
-        category: t('sampleRisks.businessContinuity'),
-        score: 16,
-        level: 'high',
+        title: 'Disruption of critical services',
+        description: 'Interruption of essential business services.',
+        category: 'Business Continuity',
+        owner: 'Operations',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 4,
+        inherentImpact: 4,
+        residualLikelihood: 2,
+        residualImpact: 4,
+        targetLikelihood: 2,
+        targetImpact: 2,
+        inherentScore: 16,
+        residualScore: 8,
+        targetScore: 4,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
+        status: 'inProgress',
     },
     {
         id: 'R-003',
-        title: t('sampleRisks.vendorDependency'),
-        category: t('sampleRisks.operational'),
-        score: 12,
-        level: 'high',
+        title: 'Vendor dependency',
+        description: 'Dependency on critical third-party providers.',
+        category: 'Operational',
+        owner: 'Procurement',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 4,
+        inherentImpact: 3,
+        residualLikelihood: 3,
+        residualImpact: 3,
+        targetLikelihood: 2,
+        targetImpact: 2,
+        inherentScore: 12,
+        residualScore: 9,
+        targetScore: 4,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
+        status: 'open',
     },
     {
         id: 'R-004',
-        title: t('sampleRisks.nonCompliance'),
-        category: t('sampleRisks.compliance'),
-        score: 6,
-        level: 'medium',
+        title: 'Non-compliance with requirements',
+        description: 'Failure to comply with applicable requirements.',
+        category: 'Compliance',
+        owner: 'Compliance',
+        context: '',
+        cause: '',
+        consequence: '',
+        inherentLikelihood: 2,
+        inherentImpact: 3,
+        residualLikelihood: 2,
+        residualImpact: 2,
+        targetLikelihood: 1,
+        targetImpact: 2,
+        inherentScore: 6,
+        residualScore: 4,
+        targetScore: 2,
+        response: 'mitigate',
+        existingControls: '',
+        treatmentPlan: '',
+        targetDate: '',
+        status: 'closed',
     },
-])
+]
 
-const criticalCount = computed(() =>
-    risks.value.filter(risk => risk.level === 'critical').length
+riskStore.initialize(initialRisks)
+
+const risks = computed(() =>
+    riskStore.risks.value.map(risk => ({
+        ...risk,
+        title: translatedRiskTitle(risk.id, risk.title),
+        category: translatedRiskCategory(risk.id, risk.category),
+    }))
 )
+
+function translatedRiskTitle(id: string, fallback: string): string {
+    const keys: Record<string, string> = {
+        'R-001': 'sampleRisks.unauthorizedAccess',
+        'R-002': 'sampleRisks.serviceDisruption',
+        'R-003': 'sampleRisks.vendorDependency',
+        'R-004': 'sampleRisks.nonCompliance',
+    }
+
+    return keys[id] ? t(keys[id]) : fallback
+}
+
+function translatedRiskCategory(id: string, fallback: string): string {
+    const keys: Record<string, string> = {
+        'R-001': 'sampleRisks.informationSecurity',
+        'R-002': 'sampleRisks.businessContinuity',
+        'R-003': 'sampleRisks.operational',
+        'R-004': 'sampleRisks.compliance',
+    }
+
+    return keys[id] ? t(keys[id]) : fallback
+}
+
+const criticalCount = computed(() => riskStore.criticalRisks.value)
 
 const numberFormatter = computed(() =>
     new Intl.NumberFormat(locale.value === 'fa' ? 'fa-IR' : 'en-US')
@@ -60,9 +155,23 @@ function formatNumber(value: number): string {
     return numberFormatter.value.format(value)
 }
 
+function riskLevel(score: number): string {
+    return calculateRiskLevel(score)
+}
+
 function riskLevelLabel(level: string): string {
     return t(`riskLevels.${level}`)
 }
+
+const menu = computed(() => [
+    { id: 'dashboard', label: t('navigation.dashboard'), icon: '▦' },
+    { id: 'risks', label: t('navigation.risks'), icon: '◈' },
+    { id: 'assessments', label: t('navigation.assessment'), icon: '◎' },
+    { id: 'analytics', label: t('riskAnalytics.title'), icon: '▥' },
+    { id: 'controls', label: t('navigation.controls'), icon: '◉' },
+    { id: 'reports', label: t('navigation.reports'), icon: '▤' },
+    { id: 'users', label: t('navigation.users'), icon: '♙' },
+])
 
 const currentMenuLabel = computed(() =>
     menu.value.find(item => item.id === activeMenu.value)?.label ?? ''
@@ -131,148 +240,141 @@ const currentMenuLabel = computed(() =>
             </header>
 
             <section class="page">
+                <RiskRegister v-if="activeMenu === 'risks'" />
 
-                <div class="page-heading">
+                <RiskMatrix
+                    v-else-if="activeMenu === 'assessments'"
+                    :risks="risks"
+                />
 
-                    <div>
-                        <h1>{{ t('dashboard.title') }}</h1>
-                        <p>{{ t('dashboard.description') }}</p>
+                <RiskAnalytics
+                    v-else-if="activeMenu === 'analytics'"
+                    :risks="risks"
+                />
+
+                <template v-else-if="activeMenu === 'dashboard'">
+                    <div class="page-heading">
+                        <div>
+                            <h1>{{ t('dashboard.title') }}</h1>
+                            <p>{{ t('dashboard.description') }}</p>
+                        </div>
+
+                        <button
+                            class="primary-button"
+                            type="button"
+                            @click="activeMenu = 'risks'"
+                        >
+                            + {{ t('dashboard.addRisk') }}
+                        </button>
                     </div>
 
-                    <button class="primary-button" type="button">
-                        + {{ t('dashboard.addRisk') }}
-                    </button>
+                    <div class="stats-grid">
+                        <article class="stat-card">
+                            <span>{{ t('dashboard.totalRisks') }}</span>
+                            <strong>{{ formatNumber(risks.length) }}</strong>
+                            <small>{{ t('dashboard.registeredRisks') }}</small>
+                        </article>
 
-                </div>
+                        <article class="stat-card danger">
+                            <span>{{ t('dashboard.criticalRisks') }}</span>
+                            <strong>{{ formatNumber(criticalCount) }}</strong>
+                            <small>{{ t('dashboard.immediateAction') }}</small>
+                        </article>
 
-                <!-- کارت‌های آماری -->
-                <div class="stats-grid">
+                        <article class="stat-card warning">
+                            <span>{{ t('dashboard.openActions') }}</span>
+                            <strong>{{ formatNumber(24) }}</strong>
+                            <small>{{ t('dashboard.pendingActions') }}</small>
+                        </article>
 
-                    <article class="stat-card">
-                        <span>{{ t('dashboard.totalRisks') }}</span>
-                        <strong>{{ formatNumber(128) }}</strong>
-                        <small>{{ t('dashboard.registeredRisks') }}</small>
-                    </article>
+                        <article class="stat-card success">
+                            <span>{{ t('dashboard.effectiveControls') }}</span>
+                            <strong>86%</strong>
+                            <small>{{ t('dashboard.controlEffectiveness') }}</small>
+                        </article>
+                    </div>
 
-                    <article class="stat-card danger">
-                        <span>{{ t('dashboard.criticalRisks') }}</span>
-                        <strong>{{ formatNumber(criticalCount) }}</strong>
-                        <small>{{ t('dashboard.immediateAction') }}</small>
-                    </article>
-
-                    <article class="stat-card warning">
-                        <span>{{ t('dashboard.openActions') }}</span>
-                        <strong>{{ formatNumber(24) }}</strong>
-                        <small>{{ t('dashboard.pendingActions') }}</small>
-                    </article>
-
-                    <article class="stat-card success">
-                        <span>{{ t('dashboard.effectiveControls') }}</span>
-                        <strong>86%</strong>
-                        <small>{{ t('dashboard.controlEffectiveness') }}</small>
-                    </article>
-
-                </div>
-
-                <!-- جدول و وضعیت اقدامات -->
-                <div class="content-grid">
-
-                    <section class="panel risk-panel">
-
-                        <div class="panel-heading">
-                            <h2>{{ t('dashboard.importantRisks') }}</h2>
-
-                            <button
-                                class="text-button"
-                                type="button"
-                                @click="activeMenu = 'risks'"
-                            >
-                                {{ t('dashboard.viewAll') }}
-                            </button>
-                        </div>
-
-                        <div class="table-wrap">
-
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th>{{ t('risk.code') }}</th>
-                                        <th>{{ t('risk.name') }}</th>
-                                        <th>{{ t('risk.category') }}</th>
-                                        <th>{{ t('risk.score') }}</th>
-                                        <th>{{ t('risk.level') }}</th>
-                                    </tr>
-                                </thead>
-
-                                <tbody>
-                                    <tr
-                                        v-for="risk in risks"
-                                        :key="risk.id"
-                                    >
-                                        <td>{{ risk.id }}</td>
-                                        <td>{{ risk.title }}</td>
-                                        <td>{{ risk.category }}</td>
-                                        <td>{{ formatNumber(risk.score) }}</td>
-                                        <td>
-                                            <span
-                                                class="level"
-                                                :class="risk.level"
-                                            >
-                                                {{ riskLevelLabel(risk.level) }}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-
-                        </div>
-                    </section>
-
-                    <!-- وضعیت اقدامات -->
-                    <section class="panel">
-
-                        <div class="panel-heading">
-                            <h2>{{ t('dashboard.actionStatus') }}</h2>
-                        </div>
-
-                        <div class="progress-item">
-                            <div>
-                                <span>{{ t('dashboard.completed') }}</span>
-                                <strong>68%</strong>
+                    <div class="content-grid">
+                        <section class="panel risk-panel">
+                            <div class="panel-heading">
+                                <h2>{{ t('dashboard.importantRisks') }}</h2>
+                                <button
+                                    class="text-button"
+                                    type="button"
+                                    @click="activeMenu = 'risks'"
+                                >
+                                    {{ t('dashboard.viewAll') }}
+                                </button>
                             </div>
-                            <div class="progress">
-                                <i style="width: 68%"></i>
-                            </div>
-                        </div>
 
-                        <div class="progress-item">
-                            <div>
-                                <span>{{ t('dashboard.inProgress') }}</span>
-                                <strong>22%</strong>
-                            </div>
-                            <div class="progress">
-                                <i style="width: 22%"></i>
-                            </div>
-                        </div>
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>{{ t('risk.code') }}</th>
+                                            <th>{{ t('risk.name') }}</th>
+                                            <th>{{ t('risk.category') }}</th>
+                                            <th>{{ t('risk.score') }}</th>
+                                            <th>{{ t('risk.level') }}</th>
+                                        </tr>
+                                    </thead>
 
-                        <div class="progress-item">
-                            <div>
-                                <span>{{ t('dashboard.notStarted') }}</span>
-                                <strong>10%</strong>
+                                    <tbody>
+                                        <tr v-for="risk in risks" :key="risk.id">
+                                            <td>{{ risk.id }}</td>
+                                            <td>{{ risk.title }}</td>
+                                            <td>{{ risk.category }}</td>
+                                            <td>{{ formatNumber(risk.residualScore) }}</td>
+                                            <td>
+                                                <span
+                                                    class="level"
+                                                    :class="riskLevel(risk.residualScore)"
+                                                >
+                                                    {{ riskLevelLabel(riskLevel(risk.residualScore)) }}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
                             </div>
-                            <div class="progress">
-                                <i style="width: 10%"></i>
+                        </section>
+
+                        <section class="panel">
+                            <div class="panel-heading">
+                                <h2>{{ t('dashboard.actionStatus') }}</h2>
                             </div>
-                        </div>
 
-                        <div class="ai-box">
-                            <strong>✦ {{ t('dashboard.aiAssistant') }}</strong>
-                            <p>{{ t('dashboard.aiDescription') }}</p>
-                        </div>
+                            <div class="progress-item">
+                                <div>
+                                    <span>{{ t('dashboard.completed') }}</span>
+                                    <strong>68%</strong>
+                                </div>
+                                <div class="progress"><i style="width: 68%"></i></div>
+                            </div>
 
-                    </section>
+                            <div class="progress-item">
+                                <div>
+                                    <span>{{ t('dashboard.inProgress') }}</span>
+                                    <strong>22%</strong>
+                                </div>
+                                <div class="progress"><i style="width: 22%"></i></div>
+                            </div>
 
-                </div>
+                            <div class="progress-item">
+                                <div>
+                                    <span>{{ t('dashboard.notStarted') }}</span>
+                                    <strong>10%</strong>
+                                </div>
+                                <div class="progress"><i style="width: 10%"></i></div>
+                            </div>
+
+                            <div class="ai-box">
+                                <strong>✦ {{ t('dashboard.aiAssistant') }}</strong>
+                                <p>{{ t('dashboard.aiDescription') }}</p>
+                            </div>
+                        </section>
+                    </div>
+                </template>
             </section>
         </main>
     </div>
