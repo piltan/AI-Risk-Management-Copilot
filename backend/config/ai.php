@@ -14,9 +14,13 @@ return [
     */
 
     'risk_service' => [
-        'url' => env(
-            'AI_SERVICE_URL',
-            'http://127.0.0.1:8100'
+
+        'url' => rtrim(
+            (string) env(
+                'AI_SERVICE_URL',
+                'http://127.0.0.1:8100'
+            ),
+            '/'
         ),
 
         'token' => env('AI_SERVICE_TOKEN'),
@@ -25,6 +29,12 @@ return [
             'AI_SERVICE_TIMEOUT',
             70
         ),
+
+        'connect_timeout' => (int) env(
+            'AI_SERVICE_CONNECT_TIMEOUT',
+            10
+        ),
+
     ],
 
 ];
