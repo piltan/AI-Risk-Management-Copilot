@@ -8,6 +8,18 @@ use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\TenantMembershipController;
 
+use App\Http\Controllers\Api\Ai\RiskAssessmentController;
+use Illuminate\Support\Facades\Route;
+
+Route::middleware([
+    'auth:sanctum',
+    'tenant.context',
+    'tenant.permission:ai.risk.assess',
+])->post(
+    '/ai/risk-assessment',
+    RiskAssessmentController::class
+);
+
 /*
 |--------------------------------------------------------------------------
 | API Health Check
