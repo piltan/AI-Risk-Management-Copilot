@@ -19,9 +19,14 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
 
         /*
+         * Enable Sanctum Stateful API authentication
+         * for first-party SPA requests.
+         */
+        $middleware->statefulApi();
+
+        /*
          * Tenant Security Middleware Aliases
          */
-
         $middleware->alias([
 
             /*
