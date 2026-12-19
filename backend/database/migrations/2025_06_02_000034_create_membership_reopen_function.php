@@ -26,24 +26,12 @@ return new class extends Migration
                     'PostgreSQL 15 or later is required';
             END IF;
 
-            IF to_regclass(
-                'public.tenant_user_memberships'
-            ) IS NULL
-            OR to_regclass(
-                'public.tenant_membership_events'
-            ) IS NULL
-            OR to_regclass(
-                'public.tenant_roles'
-            ) IS NULL
-            OR to_regclass(
-                'public.role_permissions'
-            ) IS NULL
-            OR to_regclass(
-                'public.permissions'
-            ) IS NULL
-            OR to_regclass(
-                'public.users'
-            ) IS NULL
+            IF to_regclass('public.tenant_user_memberships') IS NULL
+            OR to_regclass('public.tenant_membership_events') IS NULL
+            OR to_regclass('public.tenant_roles') IS NULL
+            OR to_regclass('public.role_permissions') IS NULL
+            OR to_regclass('public.permissions') IS NULL
+            OR to_regclass('public.users') IS NULL
             THEN
                 RAISE EXCEPTION
                     'Required membership or RBAC tables are missing';
@@ -63,20 +51,6 @@ return new class extends Migration
                     'Membership event trigger function is missing';
             END IF;
 
-            IF EXISTS (
-                SELECT 1
-                FROM pg_roles
-                WHERE rolname = 'risk_raymand'
-                  AND (
-                      NOT rolcanlogin
-                      OR rolsuper
-                      OR rolbypassrls
-                  )
-            ) THEN
-                RAISE EXCEPTION
-                    'Invalid application role configuration';
-            END IF;
-
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_roles
@@ -86,7 +60,7 @@ return new class extends Migration
                   AND NOT rolbypassrls
             ) THEN
                 RAISE EXCEPTION
-                    'Application role risk_raymand is missing';
+                    'Application role risk_raymand is missing or misconfigured';
             END IF;
 
             IF NOT EXISTS (
@@ -236,13 +210,12 @@ return new class extends Migration
             v_target_role_code VARCHAR(50);
             v_target_status VARCHAR(20);
             v_target_user_id UUID;
+            v_target_user_is_active BOOLEAN;
 
             v_actor_permissions TEXT[];
             v_target_permissions TEXT[];
 
             v_now TIMESTAMPTZ := CURRENT_TIMESTAMP;
-            v_new_role_code VARCHAR(50);
-            v_new_expires_at TIMESTAMPTZ;
         BEGIN
             /*
              * Validate parameters.
@@ -250,6 +223,7 @@ return new class extends Migration
             IF p_tenant_id IS NULL
                OR p_actor_membership_id IS NULL
                OR p_target_membership_id IS NULL
+               OR p_action IS NULL
                OR p_action NOT IN (
                    'REINVITE',
                    'REACTIVATE'
@@ -263,8 +237,10 @@ return new class extends Migration
             IF p_action = 'REINVITE' THEN
                 IF p_role_code IS NULL
                    OR p_role_code !~ '^[A-Z][A-Z0-9_]{1,49}$'
-                   OR p_expires_at IS NOT NULL
-                      AND p_expires_at <= v_now
+                   OR (
+                       p_expires_at IS NOT NULL
+                       AND p_expires_at <= v_now
+                   )
                 THEN
                     RAISE EXCEPTION
                         'Invalid reinvitation role or expiration'
@@ -291,19 +267,13 @@ return new class extends Migration
 
             v_context_tenant_id :=
                 NULLIF(
-                    current_setting(
-                        'app.tenant_id',
-                        true
-                    ),
+                    current_setting('app.tenant_id', true),
                     ''
                 )::uuid;
 
             v_actor_id :=
                 NULLIF(
-                    current_setting(
-                        'app.user_id',
-                        true
-                    ),
+                    current_setting('app.user_id', true),
                     ''
                 )::uuid;
 
@@ -326,13 +296,17 @@ return new class extends Migration
             );
 
             /*
-             * Validate actor account and membership.
+             * Validate actor account, membership and active role.
              */
             SELECT m.role_code
             INTO v_actor_role_code
             FROM public.tenant_user_memberships m
             JOIN public.users u
               ON u.id = m.user_id
+            JOIN public.tenant_roles tr
+              ON tr.tenant_id = m.tenant_id
+             AND tr.role_code = m.role_code
+             AND tr.is_active = TRUE
             WHERE m.id = p_actor_membership_id
               AND m.tenant_id = p_tenant_id
               AND m.user_id = v_actor_id
@@ -346,12 +320,12 @@ return new class extends Migration
 
             IF NOT FOUND THEN
                 RAISE EXCEPTION
-                    'Actor does not have an active tenant membership'
+                    'Actor does not have an active membership or active role'
                     USING ERRCODE = '42501';
             END IF;
 
             /*
-             * Load actor permissions.
+             * Load actor permissions from the active tenant role.
              */
             SELECT COALESCE(
                 array_agg(DISTINCT p.code),
@@ -362,6 +336,7 @@ return new class extends Migration
             JOIN public.tenant_roles tr
               ON tr.id = rp.role_id
              AND tr.tenant_id = rp.tenant_id
+             AND tr.is_active = TRUE
             JOIN public.permissions p
               ON p.id = rp.permission_id
             WHERE rp.tenant_id = p_tenant_id
@@ -376,20 +351,36 @@ return new class extends Migration
             END IF;
 
             /*
-             * Lock target membership.
+             * Both reopening operations can assign or restore
+             * a tenant role. Require role.assign_permissions.
+             */
+            IF NOT (
+                'role.assign_permissions' = ANY(v_actor_permissions)
+            ) THEN
+                RAISE EXCEPTION
+                    'Missing role.assign_permissions permission'
+                    USING ERRCODE = '42501';
+            END IF;
+
+            /*
+             * Lock target membership and load target account state.
              */
             SELECT
                 m.user_id,
                 m.status,
-                m.role_code
+                m.role_code,
+                u.is_active
             INTO
                 v_target_user_id,
                 v_target_status,
-                v_target_role_code
+                v_target_role_code,
+                v_target_user_is_active
             FROM public.tenant_user_memberships m
+            JOIN public.users u
+              ON u.id = m.user_id
             WHERE m.id = p_target_membership_id
               AND m.tenant_id = p_tenant_id
-            FOR UPDATE;
+            FOR UPDATE OF m;
 
             IF NOT FOUND THEN
                 RAISE EXCEPTION
@@ -407,6 +398,16 @@ return new class extends Migration
                 RAISE EXCEPTION
                     'OWNER membership cannot be reopened through this function'
                     USING ERRCODE = '42501';
+            END IF;
+
+            /*
+             * An inactive user account must not be reinvited
+             * or reactivated through this function.
+             */
+            IF NOT v_target_user_is_active THEN
+                RAISE EXCEPTION
+                    'Target user account is inactive'
+                    USING ERRCODE = '23514';
             END IF;
 
             /*
@@ -445,37 +446,22 @@ return new class extends Migration
                 END IF;
 
                 /*
-                 * Validate requested tenant role.
+                 * Requested role must exist and be active.
                  */
                 PERFORM 1
                 FROM public.tenant_roles tr
                 WHERE tr.tenant_id = p_tenant_id
-                  AND tr.role_code = p_role_code;
+                  AND tr.role_code = p_role_code
+                  AND tr.is_active = TRUE;
 
                 IF NOT FOUND THEN
                     RAISE EXCEPTION
-                        'Requested tenant role does not exist'
+                        'Requested tenant role does not exist or is inactive'
                         USING ERRCODE = '22023';
                 END IF;
 
                 /*
-                 * Role changes require permission.
-                 */
-                IF p_role_code IS DISTINCT FROM
-                   v_target_role_code
-                THEN
-                    IF NOT (
-                        'role.assign_permissions'
-                        = ANY(v_actor_permissions)
-                    ) THEN
-                        RAISE EXCEPTION
-                            'Missing role.assign_permissions permission'
-                            USING ERRCODE = '42501';
-                    END IF;
-                END IF;
-
-                /*
-                 * Prevent privilege escalation.
+                 * Load requested role permissions.
                  */
                 SELECT COALESCE(
                     array_agg(DISTINCT p.code),
@@ -486,11 +472,15 @@ return new class extends Migration
                 JOIN public.tenant_roles tr
                   ON tr.id = rp.role_id
                  AND tr.tenant_id = rp.tenant_id
+                 AND tr.is_active = TRUE
                 JOIN public.permissions p
                   ON p.id = rp.permission_id
                 WHERE rp.tenant_id = p_tenant_id
                   AND tr.role_code = p_role_code;
 
+                /*
+                 * Prevent privilege escalation.
+                 */
                 IF NOT (
                     v_target_permissions
                     <@ v_actor_permissions
@@ -583,6 +573,52 @@ return new class extends Migration
                     RAISE EXCEPTION
                         'Expired membership cannot be reactivated'
                         USING ERRCODE = '23514';
+                END IF;
+
+                /*
+                 * Existing target role must still be active.
+                 */
+                PERFORM 1
+                FROM public.tenant_roles tr
+                WHERE tr.tenant_id = p_tenant_id
+                  AND tr.role_code = v_target_role_code
+                  AND tr.is_active = TRUE;
+
+                IF NOT FOUND THEN
+                    RAISE EXCEPTION
+                        'Target tenant role does not exist or is inactive'
+                        USING ERRCODE = '23514';
+                END IF;
+
+                /*
+                 * Load existing target role permissions.
+                 */
+                SELECT COALESCE(
+                    array_agg(DISTINCT p.code),
+                    ARRAY[]::TEXT[]
+                )
+                INTO v_target_permissions
+                FROM public.role_permissions rp
+                JOIN public.tenant_roles tr
+                  ON tr.id = rp.role_id
+                 AND tr.tenant_id = rp.tenant_id
+                 AND tr.is_active = TRUE
+                JOIN public.permissions p
+                  ON p.id = rp.permission_id
+                WHERE rp.tenant_id = p_tenant_id
+                  AND tr.role_code = v_target_role_code;
+
+                /*
+                 * Prevent restoring a membership with privileges
+                 * greater than those held by the acting user.
+                 */
+                IF NOT (
+                    v_target_permissions
+                    <@ v_actor_permissions
+                ) THEN
+                    RAISE EXCEPTION
+                        'Target role exceeds actor privileges'
+                        USING ERRCODE = '42501';
                 END IF;
 
                 UPDATE public.tenant_user_memberships
