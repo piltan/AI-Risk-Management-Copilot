@@ -20,18 +20,12 @@ return new class extends Migration
             v_mutation_function_oid OID;
             v_context_function_oid OID;
 
-            v_policy_count INTEGER;
             v_trigger_count INTEGER;
-            v_public_execute BOOLEAN;
-            v_app_execute BOOLEAN;
+            v_policy_count INTEGER;
             v_policy_expression TEXT;
             v_policy_roles OID[];
-            v_function_config TEXT[];
-            v_index_oid OID;
+            v_public_execute BOOLEAN;
         BEGIN
-            /*
-             * 1. Validate required database roles.
-             */
             SELECT oid
             INTO v_validator_oid
             FROM pg_catalog.pg_roles
@@ -67,9 +61,6 @@ return new class extends Migration
                     'risk_raymand must not inherit validator privileges.';
             END IF;
 
-            /*
-             * 2. Validate required tables.
-             */
             v_events_oid := pg_catalog.to_regclass(
                 'public.tenant_membership_events'
             );
@@ -95,9 +86,6 @@ return new class extends Migration
                     'Membership event table must enforce RLS.';
             END IF;
 
-            /*
-             * 3. Validate required event columns.
-             */
             IF NOT EXISTS (
                 SELECT 1
                 FROM information_schema.columns
@@ -139,9 +127,6 @@ return new class extends Migration
                     'One or more required audit event columns are missing.';
             END IF;
 
-            /*
-             * 4. Resolve required functions.
-             */
             v_record_function_oid := pg_catalog.to_regprocedure(
                 'public.aprm_record_membership_event()'
             );
@@ -161,9 +146,6 @@ return new class extends Migration
                     'One or more required membership event functions are missing.';
             END IF;
 
-            /*
-             * 5. Validate membership recording trigger.
-             */
             SELECT COUNT(*)
             INTO v_trigger_count
             FROM pg_catalog.pg_trigger
@@ -178,9 +160,6 @@ return new class extends Migration
                     'Membership event recording trigger is missing, disabled, duplicated, or incorrectly bound.';
             END IF;
 
-            /*
-             * 6. Validate append-only trigger.
-             */
             SELECT COUNT(*)
             INTO v_trigger_count
             FROM pg_catalog.pg_trigger
@@ -196,9 +175,6 @@ return new class extends Migration
                     'Append-only event trigger is missing, disabled, duplicated, or incorrectly bound.';
             END IF;
 
-            /*
-             * 7. Validate function security properties.
-             */
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_proc
@@ -241,18 +217,11 @@ return new class extends Migration
                     'Membership event context function is insecure or not VOLATILE.';
             END IF;
 
-            /*
-             * 8. Validate context function execution privileges.
-             */
-            SELECT
-                pg_catalog.has_function_privilege(
-                    'risk_raymand',
-                    v_context_function_oid,
-                    'EXECUTE'
-                )
-            INTO v_app_execute;
-
-            IF NOT v_app_execute THEN
+            IF NOT pg_catalog.has_function_privilege(
+                'risk_raymand',
+                v_context_function_oid,
+                'EXECUTE'
+            ) THEN
                 RAISE EXCEPTION
                     'Application role cannot execute membership event context function.';
             END IF;
@@ -282,11 +251,6 @@ return new class extends Migration
                     'PUBLIC must not have EXECUTE privilege on context function.';
             END IF;
 
-            /*
-             * 9. Validate trigger function execution privileges.
-             *
-             * Application execution is not required for trigger invocation.
-             */
             IF pg_catalog.has_function_privilege(
                 'risk_raymand',
                 v_record_function_oid,
@@ -320,21 +284,17 @@ return new class extends Migration
                     'PUBLIC must not execute internal trigger functions.';
             END IF;
 
-            /*
-             * 10. Validate SELECT policy.
-             */
             SELECT COUNT(*)
             INTO v_policy_count
             FROM pg_catalog.pg_policy
             WHERE polrelid = v_events_oid
               AND polname = 'tenant_membership_events_select'
               AND polcmd = 'r'
-              AND NOT polpermissive
-                  IS DISTINCT FROM FALSE;
+              AND polpermissive = TRUE;
 
             IF v_policy_count <> 1 THEN
                 RAISE EXCEPTION
-                    'Membership event SELECT policy is missing or duplicated.';
+                    'Membership event SELECT policy is missing or not permissive.';
             END IF;
 
             SELECT
@@ -373,10 +333,6 @@ return new class extends Migration
                     'SELECT policy does not apply to risk_raymand.';
             END IF;
 
-            /*
-             * 11. Reject additional permissive SELECT policies
-             * that could broaden application access.
-             */
             IF EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_policy AS p
@@ -393,9 +349,6 @@ return new class extends Migration
                     'Unexpected permissive SELECT policy may broaden event access.';
             END IF;
 
-            /*
-             * 12. Validate required indexes exist and are valid.
-             */
             IF NOT EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_index
@@ -446,9 +399,6 @@ return new class extends Migration
                     'One or more membership event indexes are missing or invalid.';
             END IF;
 
-            /*
-             * 13. Validate application write restrictions.
-             */
             IF pg_catalog.has_table_privilege(
                 'risk_raymand',
                 v_events_oid,
@@ -478,7 +428,6 @@ return new class extends Migration
                 RAISE EXCEPTION
                     'Application role is missing event SELECT privilege.';
             END IF;
-
         END
         $$;
         SQL);
