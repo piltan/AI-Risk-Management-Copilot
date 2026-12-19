@@ -72,6 +72,39 @@ return new class extends Migration
                 RAISE EXCEPTION
                     'Unknown membership event type detected';
             END IF;
+
+            /*
+             * Prevent ambiguous duplicate trigger names.
+             */
+            IF EXISTS (
+                SELECT 1
+                FROM pg_trigger t
+                JOIN pg_class c
+                  ON c.oid = t.tgrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = 'tenant_membership_events'
+                  AND t.tgname =
+                      'trg_prevent_membership_event_mutation'
+                  AND NOT t.tgisinternal
+            )
+            AND EXISTS (
+                SELECT 1
+                FROM pg_trigger t
+                JOIN pg_class c
+                  ON c.oid = t.tgrelid
+                JOIN pg_namespace n
+                  ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = 'tenant_membership_events'
+                  AND t.tgname =
+                      'trg_aprm_prevent_membership_event_mutation'
+                  AND NOT t.tgisinternal
+            ) THEN
+                RAISE EXCEPTION
+                    'Both legacy and canonical mutation triggers exist';
+            END IF;
         END
         $$;
         SQL);
@@ -113,8 +146,12 @@ return new class extends Migration
             trg_prevent_membership_event_mutation
         ON public.tenant_membership_events;
 
+        DROP TRIGGER IF EXISTS
+            trg_aprm_prevent_membership_event_mutation
+        ON public.tenant_membership_events;
+
         CREATE TRIGGER
-            trg_prevent_membership_event_mutation
+            trg_aprm_prevent_membership_event_mutation
         BEFORE UPDATE OR DELETE
         ON public.tenant_membership_events
         FOR EACH ROW
@@ -145,7 +182,7 @@ return new class extends Migration
     {
         DB::unprepared(<<<'SQL'
         DROP TRIGGER IF EXISTS
-            trg_prevent_membership_event_mutation
+            trg_aprm_prevent_membership_event_mutation
         ON public.tenant_membership_events;
 
         DROP FUNCTION IF EXISTS
