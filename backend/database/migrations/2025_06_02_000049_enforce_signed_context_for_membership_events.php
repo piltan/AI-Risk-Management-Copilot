@@ -113,7 +113,7 @@ return new class extends Migration
             public.aprm_membership_event_context_valid()
         RETURNS BOOLEAN
         LANGUAGE plpgsql
-        STABLE
+        VOLATILE
         SECURITY DEFINER
         SET search_path = pg_catalog, pg_temp
         SET row_security = on
