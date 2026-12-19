@@ -46,8 +46,8 @@ return new class extends Migration
             END IF;
 
             /*
-             * The application role must not be a direct or
-             * indirect member of the privileged validator role.
+             * Prevent direct or indirect membership
+             * in the privileged validator role.
              */
 
             IF EXISTS (
@@ -85,6 +85,11 @@ return new class extends Migration
                     'Membership management function already exists';
             END IF;
 
+            /*
+             * Correct secret table name:
+             * Migration 28 creates aprm_tenant_context_secrets.
+             */
+
             IF to_regclass(
                 'public.tenant_user_memberships'
             ) IS NULL
@@ -101,12 +106,35 @@ return new class extends Migration
                 'public.users'
             ) IS NULL
             OR to_regclass(
-                'public.aprm_context_secrets'
+                'public.aprm_tenant_context_secrets'
             ) IS NULL
             THEN
                 RAISE EXCEPTION
                     'One or more required security tables are missing';
             END IF;
+
+            /*
+             * Required permission catalog entries.
+             */
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.permissions
+                WHERE code = 'user.manage'
+            ) THEN
+                RAISE EXCEPTION
+                    'Required permission user.manage is missing';
+            END IF;
+
+            IF NOT EXISTS (
+                SELECT 1
+                FROM public.permissions
+                WHERE code = 'role.assign_permissions'
+            ) THEN
+                RAISE EXCEPTION
+                    'Required permission role.assign_permissions is missing';
+            END IF;
+
         END;
         $$;
 
@@ -128,7 +156,7 @@ return new class extends Migration
             public.tenant_roles,
             public.role_permissions,
             public.permissions,
-            public.aprm_context_secrets
+            public.aprm_tenant_context_secrets
         TO aprm_rls_validator;
 
         GRANT INSERT (
@@ -177,8 +205,8 @@ return new class extends Migration
         AS $function$
 
         DECLARE
-            v_context_tenant text;
-            v_context_user text;
+            v_context_tenant uuid;
+            v_context_user uuid;
 
             v_actor_user_id uuid;
             v_actor_role_code text;
@@ -198,7 +226,6 @@ return new class extends Migration
             v_actor_has_role_admin boolean;
 
             v_target_has_protected_permission boolean;
-
             v_protected_permission text;
 
         BEGIN
@@ -242,15 +269,21 @@ return new class extends Migration
 
             v_context_tenant :=
                 NULLIF(
-                    current_setting('app.tenant_id', TRUE),
+                    pg_catalog.current_setting(
+                        'app.tenant_id',
+                        TRUE
+                    ),
                     ''
-                );
+                )::uuid;
 
             v_context_user :=
                 NULLIF(
-                    current_setting('app.user_id', TRUE),
+                    pg_catalog.current_setting(
+                        'app.user_id',
+                        TRUE
+                    ),
                     ''
-                );
+                )::uuid;
 
             IF v_context_tenant IS NULL
                OR v_context_user IS NULL
@@ -260,7 +293,7 @@ return new class extends Migration
                     USING ERRCODE = '42501';
             END IF;
 
-            IF v_context_tenant::uuid <> p_tenant_id THEN
+            IF v_context_tenant <> p_tenant_id THEN
                 RAISE EXCEPTION
                     'Tenant context mismatch'
                     USING ERRCODE = '42501';
@@ -268,16 +301,14 @@ return new class extends Migration
 
 
             /*
-             * 3.3. Serialize all tenant RBAC operations
+             * 3.3. Serialize all tenant RBAC operations.
              *
-             * This lock must also be used by:
-             * - Role permission mutation functions.
-             * - Membership lifecycle functions.
-             * - Other functions changing administrator privileges.
+             * Must match Migration 30:
+             * hashtextextended(tenant_id::text, 0)
              */
 
-            PERFORM pg_advisory_xact_lock(
-                hashtextextended(
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(
                     p_tenant_id::text,
                     0
                 )
@@ -297,7 +328,7 @@ return new class extends Migration
             FROM public.tenant_user_memberships AS m
             WHERE m.id = p_actor_membership_id
               AND m.tenant_id = p_tenant_id
-              AND m.user_id = v_context_user::uuid
+              AND m.user_id = v_context_user
               AND m.status = 'ACTIVE'
               AND (
                   m.expires_at IS NULL
@@ -436,7 +467,7 @@ return new class extends Migration
 
 
                 /*
-                 * Resolve target role.
+                 * Resolve active target role.
                  */
 
                 SELECT r.id
@@ -455,9 +486,6 @@ return new class extends Migration
 
                 /*
                  * Prevent privilege escalation.
-                 *
-                 * The actor cannot invite a user into a role
-                 * containing permissions the actor does not have.
                  */
 
                 IF EXISTS (
@@ -484,8 +512,7 @@ return new class extends Migration
 
 
                 /*
-                 * Migration 18 enforces one membership row
-                 * per tenant and user.
+                 * One membership row per tenant/user.
                  */
 
                 IF EXISTS (
@@ -504,7 +531,7 @@ return new class extends Migration
                  * Create invitation.
                  */
 
-                v_membership_id := gen_random_uuid();
+                v_membership_id := pg_catalog.gen_random_uuid();
 
                 INSERT INTO public.tenant_user_memberships (
                     id,
@@ -593,10 +620,7 @@ return new class extends Migration
 
 
             /*
-             * 3.11. Resolve target role
-             *
-             * Resolve even inactive roles so that permission
-             * checks are not silently bypassed.
+             * 3.11. Resolve target role.
              */
 
             SELECT
@@ -617,7 +641,7 @@ return new class extends Migration
 
 
             /*
-             * 3.12. Validate state transitions
+             * 3.12. Validate state transitions.
              */
 
             CASE p_action
@@ -724,11 +748,12 @@ return new class extends Migration
 
 
             /*
-             * 3.13. Protect each critical administrative permission
+             * 3.13. Protect the last active holder of
+             * critical administrative permissions.
              *
-             * The last active holder of user.manage or
-             * role.assign_permissions cannot be suspended
-             * or revoked.
+             * Both permissions are protected independently:
+             * - user.manage
+             * - role.assign_permissions
              */
 
             IF v_previous_status = 'ACTIVE'
@@ -792,7 +817,7 @@ return new class extends Migration
 
 
             /*
-             * 3.14. Apply membership state transition
+             * 3.14. Apply membership state transition.
              */
 
             UPDATE public.tenant_user_memberships
@@ -830,7 +855,7 @@ return new class extends Migration
 
 
             /*
-             * 3.15. Return operation result
+             * 3.15. Return operation result.
              */
 
             RETURN jsonb_build_object(
@@ -847,7 +872,7 @@ return new class extends Migration
 
 
         /*
-         * 4. Function ownership and execution privileges
+         * 4. Function ownership and execution privileges.
          */
 
         ALTER FUNCTION public.aprm_manage_tenant_membership(
