@@ -1,3 +1,4 @@
+
 <?php
 
 namespace App\Models;
@@ -5,6 +6,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Asset extends Model
 {
@@ -124,6 +127,39 @@ class Asset extends Model
             User::class,
             'created_by'
         );
+    }
+
+    /**
+     * All relationship records connecting this asset to risks.
+     */
+    public function riskLinks(): HasMany
+    {
+        return $this->hasMany(
+            AssetRiskLink::class,
+            'asset_id'
+        )->where('tenant_id', $this->tenant_id);
+    }
+
+    /**
+     * Risks associated with this asset.
+     */
+    public function risks(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            Risk::class,
+            'asset_risk_links',
+            'asset_id',
+            'risk_id'
+        )
+            ->withPivot([
+                'id',
+                'tenant_id',
+                'relationship_type',
+                'notes',
+                'created_by',
+            ])
+            ->withTimestamps()
+            ->wherePivot('tenant_id', $this->tenant_id);
     }
 
     public function isActive(): bool
