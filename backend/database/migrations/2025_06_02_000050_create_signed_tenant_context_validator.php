@@ -12,7 +12,6 @@ return new class extends Migration
         /*
          * 1. Enforce public schema.
          */
-
         if (
             DB::selectOne(
                 'SELECT current_schema() AS schema_name'
@@ -24,17 +23,9 @@ return new class extends Migration
         }
 
         /*
-         * 2. Read the canonical configuration key.
-         *
-         * config/tenant_context.php defines:
-         * 'secret' => env('TENANT_CONTEXT_SECRET')
-         *
-         * The value must be Base64 encoded.
+         * 2. Read canonical configuration.
          */
-
-        $secretBase64 = config(
-            'tenant_context.secret'
-        );
+        $secretBase64 = config('tenant_context.secret');
 
         if (
             !is_string($secretBase64)
@@ -59,7 +50,6 @@ return new class extends Migration
         /*
          * 3. Validate privileged validator role.
          */
-
         $role = DB::selectOne(
             "SELECT
                 rolcanlogin,
@@ -83,7 +73,6 @@ return new class extends Migration
         /*
          * 4. Validate application role.
          */
-
         $appRole = DB::selectOne(
             "SELECT
                 rolcanlogin,
@@ -107,7 +96,6 @@ return new class extends Migration
         /*
          * 5. Prevent direct or indirect validator membership.
          */
-
         $isValidatorMember = DB::selectOne(
             "SELECT pg_catalog.pg_has_role(
                 'risk_raymand',
@@ -128,7 +116,6 @@ return new class extends Migration
         /*
          * 6. Validate secret table.
          */
-
         $secretTable = DB::selectOne(
             "SELECT to_regclass(
                 'public.aprm_tenant_context_secrets'
@@ -144,7 +131,6 @@ return new class extends Migration
         /*
          * 7. Validate tenant context function.
          */
-
         $function = DB::selectOne(
             "SELECT to_regprocedure(
                 'public.aprm_is_valid_tenant_context()'
@@ -160,7 +146,6 @@ return new class extends Migration
         /*
          * 8. Validate pgcrypto HMAC function.
          */
-
         $hmac = DB::selectOne(
             "SELECT to_regprocedure(
                 'public.hmac(bytea,bytea,text)'
@@ -174,11 +159,23 @@ return new class extends Migration
         }
 
         /*
-         * 9. Check existing secret.
+         * 9. Insert only if missing.
          *
-         * Never silently replace an existing secret.
+         * ON CONFLICT prevents concurrent migration attempts
+         * from causing a duplicate-key failure.
+         * Existing secrets are never overwritten.
          */
+        DB::statement(
+            "INSERT INTO public.aprm_tenant_context_secrets
+                (id, secret)
+             VALUES (1, decode(?, 'base64'))
+             ON CONFLICT (id) DO NOTHING",
+            [$secretBase64]
+        );
 
+        /*
+         * 10. Verify the stored secret.
+         */
         $existing = DB::selectOne(
             "SELECT
                 secret = decode(?, 'base64') AS matches
@@ -187,29 +184,16 @@ return new class extends Migration
             [$secretBase64]
         );
 
-        if ($existing) {
-
-            if (!$existing->matches) {
-                throw new RuntimeException(
-                    'A different tenant context secret already exists. '
-                    . 'Secret rotation must be performed explicitly.'
-                );
-            }
-
-        } else {
-
-            DB::insert(
-                "INSERT INTO public.aprm_tenant_context_secrets
-                    (id, secret)
-                 VALUES (1, decode(?, 'base64'))",
-                [$secretBase64]
+        if (!$existing || !$existing->matches) {
+            throw new RuntimeException(
+                'A different tenant context secret already exists. '
+                . 'Secret rotation must be performed explicitly.'
             );
         }
 
         /*
-         * 10. Ensure application role can execute validator.
+         * 11. Ensure application role can execute validator.
          */
-
         $canExecute = DB::selectOne(
             "SELECT has_function_privilege(
                 'risk_raymand',
@@ -228,58 +212,13 @@ return new class extends Migration
     public function down(): void
     {
         /*
-         * 1. Enforce public schema.
-         */
-
-        if (
-            DB::selectOne(
-                'SELECT current_schema() AS schema_name'
-            )->schema_name !== 'public'
-        ) {
-            throw new RuntimeException(
-                'Migration 50 rollback must run in public schema.'
-            );
-        }
-
-        /*
-         * 2. Read the same canonical configuration key.
-         */
-
-        $secretBase64 = config(
-            'tenant_context.secret'
-        );
-
-        if (
-            !is_string($secretBase64)
-            || $secretBase64 === ''
-        ) {
-            throw new RuntimeException(
-                'Cannot safely roll back Migration 50 without the configured secret.'
-            );
-        }
-
-        $secret = base64_decode($secretBase64, true);
-
-        if (
-            $secret === false
-            || strlen($secret) < 32
-        ) {
-            throw new RuntimeException(
-                'Configured tenant context secret is invalid.'
-            );
-        }
-
-        /*
-         * 3. Delete only the exact secret installed by this migration.
+         * Intentionally do not delete the tenant context secret.
          *
-         * Never delete a subsequently rotated secret.
+         * The secret may have existed before this migration
+         * or may be required by the signed context validator.
+         *
+         * Secret removal and rotation must be handled
+         * through an explicit security maintenance procedure.
          */
-
-        DB::delete(
-            "DELETE FROM public.aprm_tenant_context_secrets
-             WHERE id = 1
-               AND secret = decode(?, 'base64')",
-            [$secretBase64]
-        );
     }
 };
