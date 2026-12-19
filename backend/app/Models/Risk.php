@@ -6,6 +6,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Risk extends Model
 {
@@ -75,6 +77,39 @@ class Risk extends Model
             User::class,
             'created_by'
         );
+    }
+
+    /**
+     * All asset-risk relationship records for this risk.
+     */
+    public function assetLinks(): HasMany
+    {
+        return $this->hasMany(
+            AssetRiskLink::class,
+            'risk_id'
+        )->where('tenant_id', $this->tenant_id);
+    }
+
+    /**
+     * Assets associated with this risk.
+     */
+    public function assets(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            Asset::class,
+            'asset_risk_links',
+            'risk_id',
+            'asset_id'
+        )
+            ->withPivot([
+                'id',
+                'tenant_id',
+                'relationship_type',
+                'notes',
+                'created_by',
+            ])
+            ->withTimestamps()
+            ->wherePivot('tenant_id', $this->tenant_id);
     }
 
     public function isOpen(): bool
