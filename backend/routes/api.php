@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
+use App\Http\Controllers\Api\V1\AssetController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -116,6 +117,47 @@ Route::middleware([
         )
             ->middleware('tenant.permission:risk.delete')
             ->name('tenants.risks.destroy');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Asset Management
+        |--------------------------------------------------------------------------
+        */
+
+        Route::middleware('tenant.permission:assets.view')
+            ->group(function () {
+
+                Route::get(
+                    '/assets',
+                    [AssetController::class, 'index']
+                )->name('tenants.assets.index');
+
+                Route::get(
+                    '/assets/{asset_id}',
+                    [AssetController::class, 'show']
+                )->name('tenants.assets.show');
+            });
+
+        Route::post(
+            '/assets',
+            [AssetController::class, 'store']
+        )
+            ->middleware('tenant.permission:assets.create')
+            ->name('tenants.assets.store');
+
+        Route::put(
+            '/assets/{asset_id}',
+            [AssetController::class, 'update']
+        )
+            ->middleware('tenant.permission:assets.update')
+            ->name('tenants.assets.update');
+
+        Route::patch(
+            '/assets/{asset_id}/status',
+            [AssetController::class, 'changeStatus']
+        )
+            ->middleware('tenant.permission:assets.update')
+            ->name('tenants.assets.change-status');
 
         /*
         |--------------------------------------------------------------------------
