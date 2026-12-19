@@ -71,11 +71,13 @@ class EnsureTenantPermission
 
         /*
          * 3. Validate permission identifier.
+         *
+         * Keep this pattern aligned with the database constraint.
          */
 
         abort_unless(
             preg_match(
-                '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
+                '/\A[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+\z/',
                 $permission
             ) === 1,
             400,
@@ -99,13 +101,10 @@ class EnsureTenantPermission
 
         /*
          * 5. Verify active membership, role and permission.
-         *
-         * PostgreSQL RLS policies remain enforced.
          */
 
         $hasPermission = $connection
             ->table('tenant_user_memberships as memberships')
-
             ->join(
                 'tenant_roles as roles',
                 function ($join) {
@@ -120,7 +119,6 @@ class EnsureTenantPermission
                     );
                 }
             )
-
             ->join(
                 'role_permissions as assignments',
                 function ($join) {
@@ -135,66 +133,54 @@ class EnsureTenantPermission
                     );
                 }
             )
-
             ->join(
                 'permissions',
                 'permissions.id',
                 '=',
                 'assignments.permission_id'
             )
-
             ->where(
                 'memberships.id',
                 $membershipId
             )
-
             ->where(
                 'memberships.tenant_id',
                 $tenantId
             )
-
             ->where(
                 'memberships.user_id',
                 $userId
             )
-
             ->where(
                 'memberships.role_code',
                 $roleCode
             )
-
             ->where(
                 'memberships.status',
                 'ACTIVE'
             )
-
             ->where(function ($query) {
                 $query->whereNull('memberships.expires_at')
                     ->orWhereRaw(
                         'memberships.expires_at > CURRENT_TIMESTAMP'
                     );
             })
-
             ->where(
                 'roles.tenant_id',
                 $tenantId
             )
-
             ->where(
                 'roles.role_code',
                 $roleCode
             )
-
             ->where(
                 'roles.is_active',
                 true
             )
-
             ->where(
                 'permissions.code',
                 $permission
             )
-
             ->exists();
 
         /*
