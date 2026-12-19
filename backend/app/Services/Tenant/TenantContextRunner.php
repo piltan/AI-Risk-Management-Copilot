@@ -32,9 +32,10 @@ class TenantContextRunner
             );
         }
 
+        // Keep this pattern aligned with the database permission constraint.
         if (
             preg_match(
-                '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
+                '/\A[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+\z/',
                 $permission
             ) !== 1
         ) {
@@ -96,7 +97,6 @@ class TenantContextRunner
             $permission,
             $callback
         ) {
-
             /*
              * 1. Establish transaction-local tenant context.
              */
@@ -119,9 +119,6 @@ class TenantContextRunner
 
             /*
              * 2. Validate global user account status.
-             *
-             * This check is intentionally performed inside
-             * the established database context.
              */
 
             $activeUser = $connection
@@ -147,10 +144,8 @@ class TenantContextRunner
                 ->where('status', 'ACTIVE')
                 ->where(function ($query) {
                     $query->whereNull('expires_at')
-                        ->orWhere(
-                            'expires_at',
-                            '>',
-                            now()
+                        ->orWhereRaw(
+                            'expires_at > CURRENT_TIMESTAMP'
                         );
                 })
                 ->first([
