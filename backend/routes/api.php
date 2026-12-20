@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
 use App\Http\Controllers\Api\V1\AssetRiskLinkController;
+use App\Http\Controllers\Api\V1\SecurityControlController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -191,6 +192,47 @@ Route::middleware([
         )
             ->middleware('tenant.permission:assets.update')
             ->name('tenants.asset-risk-links.destroy');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Security Controls
+        |--------------------------------------------------------------------------
+        */
+
+        Route::middleware('tenant.permission:securitycontrols.view')
+            ->group(function () {
+
+                Route::get(
+                    '/security-controls',
+                    [SecurityControlController::class, 'index']
+                )->name('tenants.security-controls.index');
+
+                Route::get(
+                    '/security-controls/{control_id}',
+                    [SecurityControlController::class, 'show']
+                )->name('tenants.security-controls.show');
+            });
+
+        Route::post(
+            '/security-controls',
+            [SecurityControlController::class, 'store']
+        )
+            ->middleware('tenant.permission:securitycontrols.create')
+            ->name('tenants.security-controls.store');
+
+        Route::put(
+            '/security-controls/{control_id}',
+            [SecurityControlController::class, 'update']
+        )
+            ->middleware('tenant.permission:securitycontrols.update')
+            ->name('tenants.security-controls.update');
+
+        Route::patch(
+            '/security-controls/{control_id}/status',
+            [SecurityControlController::class, 'changeStatus']
+        )
+            ->middleware('tenant.permission:securitycontrols.update')
+            ->name('tenants.security-controls.change-status');
 
         /*
         |--------------------------------------------------------------------------
