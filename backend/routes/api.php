@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
 use App\Http\Controllers\Api\V1\AssetRiskLinkController;
 use App\Http\Controllers\Api\V1\SecurityControlController;
+use App\Http\Controllers\Api\V1\SecurityControlAssessmentController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -211,6 +212,22 @@ Route::middleware([
                     '/security-controls/{control_id}',
                     [SecurityControlController::class, 'show']
                 )->name('tenants.security-controls.show');
+
+                /*
+                |--------------------------------------------------------------------------
+                | Security Control Assessment History
+                |--------------------------------------------------------------------------
+                */
+
+                Route::get(
+                    '/security-controls/{control_id}/assessments',
+                    [SecurityControlAssessmentController::class, 'index']
+                )->name('tenants.security-controls.assessments.index');
+
+                Route::get(
+                    '/security-control-assessments/{assessment_id}',
+                    [SecurityControlAssessmentController::class, 'show']
+                )->name('tenants.security-control-assessments.show');
             });
 
         Route::post(
@@ -233,6 +250,33 @@ Route::middleware([
         )
             ->middleware('tenant.permission:securitycontrols.update')
             ->name('tenants.security-controls.change-status');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Security Control Assessment Operations
+        |--------------------------------------------------------------------------
+        */
+
+        Route::post(
+            '/security-controls/{control_id}/assessments',
+            [SecurityControlAssessmentController::class, 'store']
+        )
+            ->middleware('tenant.permission:securitycontrols.create')
+            ->name('tenants.security-controls.assessments.store');
+
+        Route::post(
+            '/security-control-assessments/{assessment_id}/complete',
+            [SecurityControlAssessmentController::class, 'complete']
+        )
+            ->middleware('tenant.permission:securitycontrols.update')
+            ->name('tenants.security-control-assessments.complete');
+
+        Route::post(
+            '/security-control-assessments/{assessment_id}/cancel',
+            [SecurityControlAssessmentController::class, 'cancel']
+        )
+            ->middleware('tenant.permission:securitycontrols.update')
+            ->name('tenants.security-control-assessments.cancel');
 
         /*
         |--------------------------------------------------------------------------
