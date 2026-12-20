@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\V1\AssetController;
 use App\Http\Controllers\Api\V1\AssetRiskLinkController;
 use App\Http\Controllers\Api\V1\SecurityControlController;
 use App\Http\Controllers\Api\V1\SecurityControlAssessmentController;
+use App\Http\Controllers\Api\V1\SecurityControlDashboardController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -212,6 +213,11 @@ Route::middleware([
                     '/security-controls/{control_id}',
                     [SecurityControlController::class, 'show']
                 )->name('tenants.security-controls.show');
+
+                Route::get(
+                    '/security-controls/dashboard',
+                    SecurityControlDashboardController::class
+                )->name('tenants.security-controls.dashboard');
 
                 /*
                 |--------------------------------------------------------------------------
