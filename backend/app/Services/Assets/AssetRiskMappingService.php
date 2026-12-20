@@ -8,7 +8,6 @@ use App\Models\AssetRiskLink;
 use App\Models\Risk;
 use App\Services\Tenant\TenantContextRunner;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 
 class AssetRiskMappingService
@@ -110,7 +109,7 @@ class AssetRiskMappingService
         return $this->tenantContextRunner->run(
             $tenantId,
             $userId,
-            'assets.linkrisk',
+            'assets.update',
             function () use (
                 $tenantId,
                 $userId,
@@ -166,7 +165,7 @@ class AssetRiskMappingService
         $this->tenantContextRunner->run(
             $tenantId,
             $userId,
-            'assets.unlinkrisk',
+            'assets.update',
             function () use ($tenantId, $linkId) {
                 $link = AssetRiskLink::query()
                     ->where('tenant_id', $tenantId)
