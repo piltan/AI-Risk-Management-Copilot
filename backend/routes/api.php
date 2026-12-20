@@ -182,14 +182,14 @@ Route::middleware([
             '/assets/{asset_id}/risk-links',
             [AssetRiskLinkController::class, 'store']
         )
-            ->middleware('tenant.permission:assets.linkrisk')
+            ->middleware('tenant.permission:assets.update')
             ->name('tenants.assets.risk-links.store');
 
         Route::delete(
             '/asset-risk-links/{link_id}',
             [AssetRiskLinkController::class, 'destroy']
         )
-            ->middleware('tenant.permission:assets.unlinkrisk')
+            ->middleware('tenant.permission:assets.update')
             ->name('tenants.asset-risk-links.destroy');
 
         /*
