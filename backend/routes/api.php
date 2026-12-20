@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
+use App\Http\Controllers\Api\V1\AssetRiskLinkController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -136,6 +137,11 @@ Route::middleware([
                     '/assets/{asset_id}',
                     [AssetController::class, 'show']
                 )->name('tenants.assets.show');
+
+                Route::get(
+                    '/assets/{asset_id}/risk-links',
+                    [AssetRiskLinkController::class, 'indexForAsset']
+                )->name('tenants.assets.risk-links.index');
             });
 
         Route::post(
@@ -158,6 +164,33 @@ Route::middleware([
         )
             ->middleware('tenant.permission:assets.update')
             ->name('tenants.assets.change-status');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Asset-Risk Mapping
+        |--------------------------------------------------------------------------
+        */
+
+        Route::get(
+            '/risks/{risk_id}/asset-links',
+            [AssetRiskLinkController::class, 'indexForRisk']
+        )
+            ->middleware('tenant.permission:risk.view')
+            ->name('tenants.risks.asset-links.index');
+
+        Route::post(
+            '/assets/{asset_id}/risk-links',
+            [AssetRiskLinkController::class, 'store']
+        )
+            ->middleware('tenant.permission:assets.linkrisk')
+            ->name('tenants.assets.risk-links.store');
+
+        Route::delete(
+            '/asset-risk-links/{link_id}',
+            [AssetRiskLinkController::class, 'destroy']
+        )
+            ->middleware('tenant.permission:assets.unlinkrisk')
+            ->name('tenants.asset-risk-links.destroy');
 
         /*
         |--------------------------------------------------------------------------
