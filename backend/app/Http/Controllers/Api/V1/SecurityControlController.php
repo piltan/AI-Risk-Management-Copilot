@@ -25,6 +25,7 @@ class SecurityControlController extends Controller
     ): JsonResponse {
         $validated = $request->validate([
             'search' => ['nullable', 'string', 'max:255'],
+
             'control_type' => [
                 'nullable',
                 Rule::in([
@@ -33,7 +34,19 @@ class SecurityControlController extends Controller
                     'CORRECTIVE',
                 ]),
             ],
-            'control_domain' => ['nullable', 'string', 'max:100'],
+
+            'control_domain' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
+            'framework' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
             'implementation_status' => [
                 'nullable',
                 Rule::in([
@@ -44,6 +57,7 @@ class SecurityControlController extends Controller
                     'NOT_APPLICABLE',
                 ]),
             ],
+
             'effectiveness' => [
                 'nullable',
                 Rule::in([
@@ -53,7 +67,9 @@ class SecurityControlController extends Controller
                     'INEFFECTIVE',
                 ]),
             ],
+
             'owner_user_id' => ['nullable', 'uuid'],
+
             'sort_by' => [
                 'nullable',
                 Rule::in([
@@ -67,11 +83,18 @@ class SecurityControlController extends Controller
                     'updated_at',
                 ]),
             ],
+
             'sort_direction' => [
                 'nullable',
                 Rule::in(['asc', 'desc']),
             ],
-            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+
+            'per_page' => [
+                'nullable',
+                'integer',
+                'min:1',
+                'max:100',
+            ],
         ]);
 
         $result = $this->service->index(
@@ -119,13 +142,24 @@ class SecurityControlController extends Controller
                 'string',
                 'max:100',
             ],
+
             'name' => [
                 'required',
                 'string',
                 'max:255',
             ],
-            'description' => ['nullable', 'string'],
-            'control_domain' => ['nullable', 'string', 'max:100'],
+
+            'description' => [
+                'nullable',
+                'string',
+            ],
+
+            'control_domain' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
             'control_type' => [
                 'required',
                 Rule::in([
@@ -134,16 +168,59 @@ class SecurityControlController extends Controller
                     'CORRECTIVE',
                 ]),
             ],
-            'control_objective' => ['nullable', 'string'],
-            'implementation_guidance' => ['nullable', 'string'],
-            'operating_procedure' => ['nullable', 'string'],
-            'frequency' => ['nullable', 'string', 'max:50'],
-            'owner_user_id' => ['nullable', 'uuid'],
-            'frameworks' => ['nullable', 'array', 'max:50'],
-            'frameworks.*' => ['string', 'max:100'],
-            'evidence_requirements' => ['nullable', 'array', 'max:100'],
-            'evidence_requirements.*' => ['string', 'max:500'],
-            'metadata' => ['nullable', 'array'],
+
+            'control_objective' => [
+                'nullable',
+                'string',
+            ],
+
+            'implementation_guidance' => [
+                'nullable',
+                'string',
+            ],
+
+            'operating_procedure' => [
+                'nullable',
+                'string',
+            ],
+
+            'frequency' => [
+                'nullable',
+                'string',
+                'max:50',
+            ],
+
+            'owner_user_id' => [
+                'nullable',
+                'uuid',
+            ],
+
+            'frameworks' => [
+                'nullable',
+                'array',
+                'max:50',
+            ],
+
+            'frameworks.*' => [
+                'string',
+                'max:100',
+            ],
+
+            'evidence_requirements' => [
+                'nullable',
+                'array',
+                'max:100',
+            ],
+
+            'evidence_requirements.*' => [
+                'string',
+                'max:500',
+            ],
+
+            'metadata' => [
+                'nullable',
+                'array',
+            ],
         ]);
 
         $control = $this->service->create(
@@ -168,10 +245,33 @@ class SecurityControlController extends Controller
         string $control_id
     ): JsonResponse {
         $validated = $request->validate([
-            'control_code' => ['sometimes', 'required', 'string', 'max:100'],
-            'name' => ['sometimes', 'required', 'string', 'max:255'],
-            'description' => ['sometimes', 'nullable', 'string'],
-            'control_domain' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'control_code' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:100',
+            ],
+
+            'name' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:255',
+            ],
+
+            'description' => [
+                'sometimes',
+                'nullable',
+                'string',
+            ],
+
+            'control_domain' => [
+                'sometimes',
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
             'control_type' => [
                 'sometimes',
                 'required',
@@ -181,21 +281,67 @@ class SecurityControlController extends Controller
                     'CORRECTIVE',
                 ]),
             ],
-            'control_objective' => ['sometimes', 'nullable', 'string'],
-            'implementation_guidance' => ['sometimes', 'nullable', 'string'],
-            'operating_procedure' => ['sometimes', 'nullable', 'string'],
-            'frequency' => ['sometimes', 'nullable', 'string', 'max:50'],
-            'owner_user_id' => ['sometimes', 'nullable', 'uuid'],
-            'frameworks' => ['sometimes', 'nullable', 'array', 'max:50'],
-            'frameworks.*' => ['string', 'max:100'],
+
+            'control_objective' => [
+                'sometimes',
+                'nullable',
+                'string',
+            ],
+
+            'implementation_guidance' => [
+                'sometimes',
+                'nullable',
+                'string',
+            ],
+
+            'operating_procedure' => [
+                'sometimes',
+                'nullable',
+                'string',
+            ],
+
+            'frequency' => [
+                'sometimes',
+                'nullable',
+                'string',
+                'max:50',
+            ],
+
+            'owner_user_id' => [
+                'sometimes',
+                'nullable',
+                'uuid',
+            ],
+
+            'frameworks' => [
+                'sometimes',
+                'nullable',
+                'array',
+                'max:50',
+            ],
+
+            'frameworks.*' => [
+                'string',
+                'max:100',
+            ],
+
             'evidence_requirements' => [
                 'sometimes',
                 'nullable',
                 'array',
                 'max:100',
             ],
-            'evidence_requirements.*' => ['string', 'max:500'],
-            'metadata' => ['sometimes', 'nullable', 'array'],
+
+            'evidence_requirements.*' => [
+                'string',
+                'max:500',
+            ],
+
+            'metadata' => [
+                'sometimes',
+                'nullable',
+                'array',
+            ],
         ]);
 
         $control = $this->service->update(
