@@ -4,11 +4,12 @@
 namespace App\Services\CorrectiveActions;
 
 use App\Models\CorrectiveAction;
+use App\Models\CorrectiveActionHistory;
 use App\Models\SecurityControl;
 use App\Models\SecurityControlAssessment;
 use App\Services\Tenant\TenantContextRunner;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -103,7 +104,7 @@ class CorrectiveActionManagementService
     }
 
     /**
-     * Show one corrective action.
+     * Show one corrective action and its history.
      */
     public function show(
         string $tenantId,
@@ -210,6 +211,31 @@ class CorrectiveActionManagementService
                     'created_by' => $userId,
                 ]);
 
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_CREATED,
+                    $userId,
+                    [],
+                    $this->stateSnapshot($action),
+                    'اقدام اصلاحی ایجاد شد.'
+                );
+
+                if ($ownerUserId) {
+                    $this->recordHistory(
+                        $action,
+                        CorrectiveActionHistory::EVENT_ASSIGNED,
+                        $userId,
+                        [],
+                        [
+                            'owner_user_id' => $ownerUserId,
+                            'assigned_by' => $userId,
+                            'assigned_at' => $this->formatValue($action->assigned_at),
+                            'due_at' => $this->formatValue($action->due_at),
+                        ],
+                        'اقدام اصلاحی هنگام ایجاد به مسئول تخصیص داده شد.'
+                    );
+                }
+
                 return $action->load([
                     'owner',
                     'creator',
@@ -260,6 +286,8 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $action->owner_user_id = $data['owner_user_id'];
                 $action->assigned_by = $userId;
                 $action->assigned_at = now();
@@ -273,6 +301,15 @@ class CorrectiveActionManagementService
                 }
 
                 $action->save();
+
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_ASSIGNED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'مسئول اقدام اصلاحی یا مهلت انجام آن تغییر کرد.'
+                );
 
                 return $action->fresh([
                     'owner',
@@ -296,7 +333,7 @@ class CorrectiveActionManagementService
             $tenantId,
             $userId,
             'correctiveactions.update',
-            function () use ($tenantId, $actionId): CorrectiveAction {
+            function () use ($tenantId, $userId, $actionId): CorrectiveAction {
                 $action = $this->lockAction($tenantId, $actionId);
 
                 if (!$action->canBeStarted()) {
@@ -311,11 +348,26 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $action->status = CorrectiveAction::STATUS_IN_PROGRESS;
                 $action->started_at = now();
                 $action->save();
 
-                return $action->fresh(['owner', 'securityControl', 'assessment']);
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_STARTED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'اجرای اقدام اصلاحی آغاز شد.'
+                );
+
+                return $action->fresh([
+                    'owner',
+                    'securityControl',
+                    'assessment',
+                ]);
             }
         );
     }
@@ -340,6 +392,7 @@ class CorrectiveActionManagementService
             'correctiveactions.update',
             function () use (
                 $tenantId,
+                $userId,
                 $actionId,
                 $data
             ): CorrectiveAction {
@@ -351,6 +404,8 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $action->status = CorrectiveAction::STATUS_COMPLETED;
                 $action->completed_at = now();
                 $action->completion_notes = $data['completion_notes'];
@@ -361,6 +416,15 @@ class CorrectiveActionManagementService
 
                 $action->verification_status = CorrectiveAction::VERIFICATION_PENDING;
                 $action->save();
+
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_COMPLETED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'اقدام اصلاحی تکمیل شد و برای ارزیابی اثربخشی آماده است.'
+                );
 
                 return $action->fresh([
                     'owner',
@@ -417,11 +481,25 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $action->verification_status = $data['verification_status'];
                 $action->verification_notes = $data['verification_notes'];
                 $action->verified_by = $userId;
                 $action->verified_at = now();
                 $action->save();
+
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_VERIFIED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'نتیجه ارزیابی اثربخشی اقدام اصلاحی ثبت شد.',
+                    [
+                        'verification_status' => $data['verification_status'],
+                    ]
+                );
 
                 return $action->fresh([
                     'owner',
@@ -458,10 +536,21 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $action->status = CorrectiveAction::STATUS_CLOSED;
                 $action->closed_at = now();
                 $action->closed_by = $userId;
                 $action->save();
+
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_CLOSED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'اقدام اصلاحی پس از تأیید اثربخشی بسته شد.'
+                );
 
                 return $action->fresh([
                     'owner',
@@ -495,6 +584,7 @@ class CorrectiveActionManagementService
             'correctiveactions.update',
             function () use (
                 $tenantId,
+                $userId,
                 $actionId,
                 $data
             ): CorrectiveAction {
@@ -510,6 +600,8 @@ class CorrectiveActionManagementService
                     ]);
                 }
 
+                $oldValues = $this->stateSnapshot($action);
+
                 $metadata = $action->metadata ?? [];
                 $metadata['cancellation_reason'] = $data['reason'];
                 $metadata['cancelled_at'] = now()->toIso8601String();
@@ -517,6 +609,18 @@ class CorrectiveActionManagementService
                 $action->metadata = $metadata;
                 $action->status = CorrectiveAction::STATUS_CANCELLED;
                 $action->save();
+
+                $this->recordHistory(
+                    $action,
+                    CorrectiveActionHistory::EVENT_CANCELLED,
+                    $userId,
+                    $oldValues,
+                    $this->stateSnapshot($action),
+                    'اقدام اصلاحی لغو شد.',
+                    [
+                        'cancellation_reason' => $data['reason'],
+                    ]
+                );
 
                 return $action->fresh([
                     'owner',
@@ -526,6 +630,87 @@ class CorrectiveActionManagementService
                 ]);
             }
         );
+    }
+
+    /**
+     * Create an immutable history entry for an action event.
+     */
+    private function recordHistory(
+        CorrectiveAction $action,
+        string $eventType,
+        string $actorUserId,
+        array $oldValues,
+        array $newValues,
+        ?string $description = null,
+        array $metadata = []
+    ): void {
+        CorrectiveActionHistory::query()->create([
+            'tenant_id' => $action->tenant_id,
+            'corrective_action_id' => $action->getKey(),
+            'event_type' => $eventType,
+            'actor_user_id' => $actorUserId,
+            'old_values' => $oldValues,
+            'new_values' => $newValues,
+            'description' => $description,
+            'metadata' => $metadata,
+            'occurred_at' => now(),
+        ]);
+    }
+
+    /**
+     * Capture relevant action fields for audit history.
+     */
+    private function stateSnapshot(CorrectiveAction $action): array
+    {
+        $fields = [
+            'action_code',
+            'title',
+            'priority',
+            'status',
+            'owner_user_id',
+            'assigned_by',
+            'assigned_at',
+            'due_at',
+            'started_at',
+            'completed_at',
+            'completion_notes',
+            'verification_status',
+            'verified_by',
+            'verified_at',
+            'verification_notes',
+            'closed_at',
+            'closed_by',
+            'evidence_references',
+            'metadata',
+        ];
+
+        $snapshot = [];
+
+        foreach ($fields as $field) {
+            $snapshot[$field] = $this->formatValue(
+                $action->getAttribute($field)
+            );
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * Normalize values before storing them as JSON.
+     */
+    private function formatValue(mixed $value): mixed
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format(DateTimeInterface::ATOM);
+        }
+
+        if (is_array($value)) {
+            foreach ($value as $key => $item) {
+                $value[$key] = $this->formatValue($item);
+            }
+        }
+
+        return $value;
     }
 
     /**
