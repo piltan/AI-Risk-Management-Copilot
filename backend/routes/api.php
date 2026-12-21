@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
+use App\Http\Controllers\Api\V1\RolePermissionAuditController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
@@ -232,7 +233,7 @@ Route::middleware([
 
                 Route::get(
                     '/security-controls/attention',
-                    SecurityControlAttentionController::class,
+                    [SecurityControlAttentionController::class, 'index']
                 )->name('tenants.security-controls.attention');
 
                 Route::get(
@@ -381,14 +382,41 @@ Route::middleware([
 
         /*
         |--------------------------------------------------------------------------
-        | Role Permissions
+        | Role Permissions Management
         |--------------------------------------------------------------------------
         */
 
         Route::get(
-            '/permissions',
+            '/roles/{role_id}/permissions',
             [RolePermissionController::class, 'index']
-        )->name('tenants.permissions.index');
+        )->name('tenants.roles.permissions.index');
+
+        Route::post(
+            '/roles/{role_id}/permissions',
+            [RolePermissionController::class, 'store']
+        )
+            ->middleware('tenant.permission:role.assign_permissions')
+            ->name('tenants.roles.permissions.store');
+
+        Route::delete(
+            '/roles/{role_id}/permissions',
+            [RolePermissionController::class, 'destroy']
+        )
+            ->middleware('tenant.permission:role.assign_permissions')
+            ->name('tenants.roles.permissions.destroy');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Role Permission Audit
+        |--------------------------------------------------------------------------
+        */
+
+        Route::get(
+            '/role-permission-audits',
+            [RolePermissionAuditController::class, 'index']
+        )
+            ->middleware('tenant.permission:role.audit.view')
+            ->name('tenants.role-permission-audits.index');
 
         /*
         |--------------------------------------------------------------------------
@@ -400,5 +428,4 @@ Route::middleware([
             '/roles',
             [TenantRoleController::class, 'index']
         )->name('tenants.roles.index');
-
     });
