@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditDashboardController;
+use App\Http\Controllers\Api\V1\PermissionCatalogController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
@@ -58,6 +59,19 @@ Route::middleware([
             '/context',
             [TenantContextController::class, 'show']
         )->name('tenants.context.show');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Permission Catalog
+        |--------------------------------------------------------------------------
+        */
+
+        Route::get(
+            '/permission-catalog',
+            [PermissionCatalogController::class, 'index']
+        )
+            ->middleware('tenant.permission:permission.catalog.view')
+            ->name('tenants.permission-catalog.index');
 
         /*
         |--------------------------------------------------------------------------
