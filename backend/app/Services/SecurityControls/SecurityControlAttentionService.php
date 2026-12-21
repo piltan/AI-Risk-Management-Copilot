@@ -11,9 +11,15 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Carbon\Carbon;
 
 class SecurityControlAttentionService
 {
+    private const PRIORITY_CRITICAL = 'CRITICAL';
+    private const PRIORITY_HIGH = 'HIGH';
+    private const PRIORITY_MEDIUM = 'MEDIUM';
+    private const PRIORITY_LOW = 'LOW';
+
     public function __construct(
         private readonly TenantContextRunner $tenantContextRunner
     ) {
@@ -36,14 +42,11 @@ class SecurityControlAttentionService
             function () use ($tenantId, $filters): array {
                 $query = SecurityControl::query()
                     ->where('security_controls.tenant_id', $tenantId)
-                    ->with([
-                        'owner',
-                        'creator',
-                    ]);
+                    ->with(['owner', 'creator']);
 
                 $this->applyFilters($query, $filters);
 
-                $query->where(function (Builder $attentionQuery) use ($filters): void {
+                $query->where(function (Builder $attentionQuery): void {
                     $attentionQuery
                         ->whereIn('security_controls.implementation_status', [
                             'NOT_IMPLEMENTED',
@@ -96,9 +99,7 @@ class SecurityControlAttentionService
                     );
                 });
 
-                $query->addSelect([
-                    'security_controls.*',
-                ]);
+                $query->addSelect('security_controls.*');
 
                 $query->selectSub(
                     $this->latestAssessmentValueQuery(
@@ -134,13 +135,14 @@ class SecurityControlAttentionService
 
                 $query->orderBy('security_controls.id');
 
-                $perPage = $filters['per_page'] ?? 20;
-
-                $paginator = $query->paginate($perPage);
+                $paginator = $query->paginate(
+                    $filters['per_page'] ?? 20
+                );
 
                 $items = $paginator->getCollection()
                     ->map(function (SecurityControl $control): array {
                         $reasons = $this->resolveAttentionReasons($control);
+                        $priority = $this->calculatePriority($control);
 
                         return [
                             'id' => $control->id,
@@ -152,15 +154,24 @@ class SecurityControlAttentionService
                             'implementation_status' => $control->implementation_status,
                             'effectiveness' => $control->effectiveness,
                             'frameworks' => $control->frameworks,
+
                             'owner' => $control->owner,
                             'creator' => $control->creator,
+
                             'latest_assessment' => [
                                 'assessed_at' => $control->latest_assessment_at,
                                 'next_assessment_at' => $control->latest_next_assessment_at,
                                 'findings' => $control->latest_assessment_findings,
                             ],
-                            'attention_reasons' => $reasons,
-                            'attention_reason_count' => count($reasons),
+
+                            'attention' => [
+                                'priority' => $priority['level'],
+                                'score' => $priority['score'],
+                                'priority_label' => $priority['label'],
+                                'reasons' => $reasons,
+                                'reason_count' => count($reasons),
+                            ],
+
                             'created_at' => $control->created_at,
                             'updated_at' => $control->updated_at,
                         ];
@@ -170,6 +181,7 @@ class SecurityControlAttentionService
 
                 return [
                     'items' => $items,
+
                     'pagination' => [
                         'current_page' => $paginator->currentPage(),
                         'per_page' => $paginator->perPage(),
@@ -178,7 +190,11 @@ class SecurityControlAttentionService
                         'from' => $paginator->firstItem(),
                         'to' => $paginator->lastItem(),
                     ],
+
+                    'priority_summary' => $this->buildPrioritySummary($items),
+
                     'filters' => $filters,
+
                     'generated_at' => now()->toIso8601String(),
                 ];
             }
@@ -422,8 +438,7 @@ class SecurityControlAttentionService
             );
         }
 
-        return DB::table('security_control_assessments as assessment')
-            ->select('assessment.' . $column)
+        $query = DB::table('security_control_assessments as assessment')
             ->whereColumn(
                 'assessment.security_control_id',
                 'security_controls.id'
@@ -445,6 +460,81 @@ class SecurityControlAttentionService
             ->orderByDesc('assessment.created_at')
             ->orderByDesc('assessment.id')
             ->limit(1);
+
+        if ($column === 'assessed_at') {
+            $query->selectRaw(
+                'COALESCE(assessment.assessed_at, assessment.created_at)'
+            );
+        } else {
+            $query->select('assessment.' . $column);
+        }
+
+        return $query;
+    }
+
+    /**
+     * Calculate management attention score and priority.
+     */
+    private function calculatePriority(
+        SecurityControl $control
+    ): array {
+        $score = 0;
+
+        if ($control->implementation_status === 'NOT_IMPLEMENTED') {
+            $score += 30;
+        } elseif (
+            $control->implementation_status === 'PARTIALLY_IMPLEMENTED'
+        ) {
+            $score += 15;
+        }
+
+        if ($control->effectiveness === 'INEFFECTIVE') {
+            $score += 40;
+        } elseif (
+            $control->effectiveness === 'PARTIALLY_EFFECTIVE'
+        ) {
+            $score += 25;
+        }
+
+        if ($control->latest_assessment_at === null) {
+            $score += 10;
+        }
+
+        if (
+            $control->latest_next_assessment_at !== null
+            && Carbon::parse($control->latest_next_assessment_at)->isPast()
+        ) {
+            $score += 20;
+        }
+
+        if (
+            is_string($control->latest_assessment_findings)
+            && trim($control->latest_assessment_findings) !== ''
+        ) {
+            $score += 15;
+        }
+
+        $score = min($score, 100);
+
+        if ($score >= 70) {
+            $level = self::PRIORITY_CRITICAL;
+            $label = 'بحرانی';
+        } elseif ($score >= 45) {
+            $level = self::PRIORITY_HIGH;
+            $label = 'بالا';
+        } elseif ($score >= 20) {
+            $level = self::PRIORITY_MEDIUM;
+            $label = 'متوسط';
+        } else {
+            $level = self::PRIORITY_LOW;
+            $label = 'پایین';
+        }
+
+        return [
+            'score' => $score,
+            'level' => $level,
+            'label' => $label,
+        ];
     }
 
     /**
@@ -455,23 +545,35 @@ class SecurityControlAttentionService
     ): array {
         $reasons = [];
 
-        if (in_array($control->implementation_status, [
-            'NOT_IMPLEMENTED',
-            'PARTIALLY_IMPLEMENTED',
-        ], true)) {
+        if ($control->implementation_status === 'NOT_IMPLEMENTED') {
             $reasons[] = [
-                'code' => 'IMPLEMENTATION_INCOMPLETE',
-                'label' => 'پیاده‌سازی کنترل کامل نشده است',
+                'code' => 'NOT_IMPLEMENTED',
+                'label' => 'کنترل پیاده‌سازی نشده است',
+                'score' => 30,
+            ];
+        } elseif (
+            $control->implementation_status === 'PARTIALLY_IMPLEMENTED'
+        ) {
+            $reasons[] = [
+                'code' => 'PARTIALLY_IMPLEMENTED',
+                'label' => 'پیاده‌سازی کنترل ناقص است',
+                'score' => 15,
             ];
         }
 
-        if (in_array($control->effectiveness, [
-            'PARTIALLY_EFFECTIVE',
-            'INEFFECTIVE',
-        ], true)) {
+        if ($control->effectiveness === 'INEFFECTIVE') {
             $reasons[] = [
-                'code' => 'EFFECTIVENESS_ISSUE',
-                'label' => 'اثربخشی کنترل مطلوب نیست',
+                'code' => 'INEFFECTIVE',
+                'label' => 'کنترل اثربخشی ندارد',
+                'score' => 40,
+            ];
+        } elseif (
+            $control->effectiveness === 'PARTIALLY_EFFECTIVE'
+        ) {
+            $reasons[] = [
+                'code' => 'PARTIALLY_EFFECTIVE',
+                'label' => 'اثربخشی کنترل نسبی است',
+                'score' => 25,
             ];
         }
 
@@ -479,16 +581,18 @@ class SecurityControlAttentionService
             $reasons[] = [
                 'code' => 'NO_COMPLETED_ASSESSMENT',
                 'label' => 'ارزیابی تکمیل‌شده‌ای برای کنترل ثبت نشده است',
+                'score' => 10,
             ];
         }
 
         if (
             $control->latest_next_assessment_at !== null
-            && $control->latest_next_assessment_at < now()
+            && Carbon::parse($control->latest_next_assessment_at)->isPast()
         ) {
             $reasons[] = [
                 'code' => 'ASSESSMENT_OVERDUE',
                 'label' => 'موعد ارزیابی بعدی گذشته است',
+                'score' => 20,
             ];
         }
 
@@ -499,9 +603,33 @@ class SecurityControlAttentionService
             $reasons[] = [
                 'code' => 'ASSESSMENT_FINDINGS',
                 'label' => 'آخرین ارزیابی دارای یافته است',
+                'score' => 15,
             ];
         }
 
         return $reasons;
+    }
+
+    /**
+     * Build priority summary for the current page.
+     */
+    private function buildPrioritySummary(array $items): array
+    {
+        $summary = [
+            self::PRIORITY_CRITICAL => 0,
+            self::PRIORITY_HIGH => 0,
+            self::PRIORITY_MEDIUM => 0,
+            self::PRIORITY_LOW => 0,
+        ];
+
+        foreach ($items as $item) {
+            $priority = $item['attention']['priority'];
+
+            if (array_key_exists($priority, $summary)) {
+                $summary[$priority]++;
+            }
+        }
+
+        return $summary;
     }
 }
