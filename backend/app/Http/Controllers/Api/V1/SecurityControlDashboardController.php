@@ -18,7 +18,7 @@ class SecurityControlDashboardController extends Controller
     }
 
     /**
-     * Display organization-wide controls dashboard.
+     * Return tenant-wide security control dashboard.
      */
     public function __invoke(
         Request $request,
@@ -29,31 +29,40 @@ class SecurityControlDashboardController extends Controller
                 'nullable',
                 'date',
             ],
+
             'date_to' => [
                 'nullable',
                 'date',
                 'after_or_equal:date_from',
             ],
+
             'control_domain' => [
                 'nullable',
                 'string',
                 'max:100',
             ],
+
             'control_type' => [
                 'nullable',
-                'string',
                 Rule::in(SecurityControl::TYPES),
             ],
+
+            'framework' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
             'implementation_status' => [
                 'nullable',
-                'string',
                 Rule::in(SecurityControl::IMPLEMENTATION_STATUSES),
             ],
+
             'effectiveness' => [
                 'nullable',
-                'string',
                 Rule::in(SecurityControl::EFFECTIVENESS_LEVELS),
             ],
+
             'owner_user_id' => [
                 'nullable',
                 'uuid',
