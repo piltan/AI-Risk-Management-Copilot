@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditController;
+use App\Http\Controllers\Api\V1\RolePermissionAuditDashboardController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
 use App\Http\Controllers\Api\V1\AssetController;
@@ -410,6 +411,13 @@ Route::middleware([
         | Role Permission Audit
         |--------------------------------------------------------------------------
         */
+
+        Route::get(
+            '/role-permission-audits/dashboard',
+            RolePermissionAuditDashboardController::class
+        )
+            ->middleware('tenant.permission:role.audit.view')
+            ->name('tenants.role-permission-audits.dashboard');
 
         Route::get(
             '/role-permission-audits',
