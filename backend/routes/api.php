@@ -12,7 +12,9 @@ use App\Http\Controllers\Api\V1\AssetRiskLinkController;
 use App\Http\Controllers\Api\V1\SecurityControlController;
 use App\Http\Controllers\Api\V1\SecurityControlAssessmentController;
 use App\Http\Controllers\Api\V1\SecurityControlDashboardController;
+use App\Http\Controllers\Api\V1\SecurityControlAttentionController;
 use App\Http\Controllers\Api\V1\EnterpriseRiskDashboardController;
+use App\Http\Controllers\Api\V1\CorrectiveActionController;
 
 use App\Http\Controllers\Api\Ai\RiskAssessmentController;
 use App\Http\Controllers\Api\Ai\RiskAssessmentStatusController;
@@ -229,6 +231,11 @@ Route::middleware([
                 )->name('tenants.security-controls.dashboard');
 
                 Route::get(
+                    '/security-controls/attention',
+                    SecurityControlAttentionController::class,
+                )->name('tenants.security-controls.attention');
+
+                Route::get(
                     '/security-controls/{control_id}',
                     [SecurityControlController::class, 'show']
                 )->name('tenants.security-controls.show');
@@ -297,6 +304,80 @@ Route::middleware([
         )
             ->middleware('tenant.permission:securitycontrols.update')
             ->name('tenants.security-control-assessments.cancel');
+
+        /*
+        |--------------------------------------------------------------------------
+        | Corrective Action Management
+        |--------------------------------------------------------------------------
+        */
+
+        Route::prefix('corrective-actions')
+            ->name('tenants.corrective-actions.')
+            ->group(function () {
+
+                Route::get(
+                    '/',
+                    [CorrectiveActionController::class, 'index']
+                )
+                    ->middleware('tenant.permission:correctiveactions.view')
+                    ->name('index');
+
+                Route::post(
+                    '/',
+                    [CorrectiveActionController::class, 'store']
+                )
+                    ->middleware('tenant.permission:correctiveactions.create')
+                    ->name('store');
+
+                Route::get(
+                    '/{action_id}',
+                    [CorrectiveActionController::class, 'show']
+                )
+                    ->middleware('tenant.permission:correctiveactions.view')
+                    ->name('show');
+
+                Route::post(
+                    '/{action_id}/assign',
+                    [CorrectiveActionController::class, 'assign']
+                )
+                    ->middleware('tenant.permission:correctiveactions.assign')
+                    ->name('assign');
+
+                Route::post(
+                    '/{action_id}/start',
+                    [CorrectiveActionController::class, 'start']
+                )
+                    ->middleware('tenant.permission:correctiveactions.update')
+                    ->name('start');
+
+                Route::post(
+                    '/{action_id}/complete',
+                    [CorrectiveActionController::class, 'complete']
+                )
+                    ->middleware('tenant.permission:correctiveactions.update')
+                    ->name('complete');
+
+                Route::post(
+                    '/{action_id}/verify',
+                    [CorrectiveActionController::class, 'verify']
+                )
+                    ->middleware('tenant.permission:correctiveactions.verify')
+                    ->name('verify');
+
+                Route::post(
+                    '/{action_id}/close',
+                    [CorrectiveActionController::class, 'close']
+                )
+                    ->middleware('tenant.permission:correctiveactions.close')
+                    ->name('close');
+
+                Route::post(
+                    '/{action_id}/cancel',
+                    [CorrectiveActionController::class, 'cancel']
+                )
+                    ->middleware('tenant.permission:correctiveactions.update')
+                    ->name('cancel');
+            });
 
         /*
         |--------------------------------------------------------------------------
