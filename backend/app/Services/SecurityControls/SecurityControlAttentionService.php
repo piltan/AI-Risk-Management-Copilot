@@ -125,13 +125,33 @@ class SecurityControlAttentionService
                     'latest_assessment_findings'
                 );
 
-                $sortBy = $filters['sort_by'] ?? 'updated_at';
+                /*
+                 * Calculate priority inside PostgreSQL.
+                 * This makes filtering and sorting happen before pagination.
+                 */
+                $scoreExpression = $this->priorityScoreExpression();
+
+                $query->selectRaw(
+                    "({$scoreExpression}) AS priority_score"
+                );
+
+                $this->applyPriorityFilter(
+                    $query,
+                    $filters,
+                    $scoreExpression
+                );
+
+                $sortBy = $filters['sort_by'] ?? 'priority_score';
                 $sortDirection = $filters['sort_direction'] ?? 'desc';
 
-                $query->orderBy(
-                    'security_controls.' . $sortBy,
-                    $sortDirection
-                );
+                if ($sortBy === 'priority_score') {
+                    $query->orderBy('priority_score', $sortDirection);
+                } else {
+                    $query->orderBy(
+                        'security_controls.' . $sortBy,
+                        $sortDirection
+                    );
+                }
 
                 $query->orderBy('security_controls.id');
 
@@ -142,7 +162,10 @@ class SecurityControlAttentionService
                 $items = $paginator->getCollection()
                     ->map(function (SecurityControl $control): array {
                         $reasons = $this->resolveAttentionReasons($control);
-                        $priority = $this->calculatePriority($control);
+
+                        $priority = $this->resolvePriorityLevel(
+                            (int) $control->priority_score
+                        );
 
                         return [
                             'id' => $control->id,
@@ -166,7 +189,7 @@ class SecurityControlAttentionService
 
                             'attention' => [
                                 'priority' => $priority['level'],
-                                'score' => $priority['score'],
+                                'score' => (int) $control->priority_score,
                                 'priority_label' => $priority['label'],
                                 'reasons' => $reasons,
                                 'reason_count' => count($reasons),
@@ -191,6 +214,9 @@ class SecurityControlAttentionService
                         'to' => $paginator->lastItem(),
                     ],
 
+                    /*
+                     * This summary describes the current page only.
+                     */
                     'priority_summary' => $this->buildPrioritySummary($items),
 
                     'filters' => $filters,
@@ -250,9 +276,20 @@ class SecurityControlAttentionService
                 'after_or_equal:date_from',
             ],
 
+            'priority' => [
+                'nullable',
+                Rule::in([
+                    self::PRIORITY_CRITICAL,
+                    self::PRIORITY_HIGH,
+                    self::PRIORITY_MEDIUM,
+                    self::PRIORITY_LOW,
+                ]),
+            ],
+
             'sort_by' => [
                 'nullable',
                 Rule::in([
+                    'priority_score',
                     'control_code',
                     'name',
                     'control_domain',
@@ -279,7 +316,7 @@ class SecurityControlAttentionService
     }
 
     /**
-     * Apply filters to the control query.
+     * Apply ordinary control filters.
      */
     private function applyFilters(
         Builder $query,
@@ -342,6 +379,137 @@ class SecurityControlAttentionService
                 $filters['date_to']
             );
         }
+    }
+
+    /**
+     * Apply priority filtering using the database-calculated score.
+     */
+    private function applyPriorityFilter(
+        Builder $query,
+        array $filters,
+        string $scoreExpression
+    ): void {
+        if (empty($filters['priority'])) {
+            return;
+        }
+
+        switch ($filters['priority']) {
+            case self::PRIORITY_CRITICAL:
+                $query->whereRaw(
+                    "({$scoreExpression}) >= 70"
+                );
+                break;
+
+            case self::PRIORITY_HIGH:
+                $query->whereRaw(
+                    "({$scoreExpression}) >= 45 AND ({$scoreExpression}) < 70"
+                );
+                break;
+
+            case self::PRIORITY_MEDIUM:
+                $query->whereRaw(
+                    "({$scoreExpression}) >= 20 AND ({$scoreExpression}) < 45"
+                );
+                break;
+
+            case self::PRIORITY_LOW:
+                $query->whereRaw(
+                    "({$scoreExpression}) < 20"
+                );
+                break;
+        }
+    }
+
+    /**
+     * Build the SQL expression for the attention score.
+     */
+    private function priorityScoreExpression(): string
+    {
+        $latestAssessmentCondition = "
+            assessment.security_control_id = security_controls.id
+            AND assessment.tenant_id = security_controls.tenant_id
+            AND assessment.assessment_status = 'COMPLETED'
+            AND NOT EXISTS (
+                SELECT 1
+                FROM security_control_assessments AS newer
+                WHERE newer.security_control_id = assessment.security_control_id
+                  AND newer.tenant_id = assessment.tenant_id
+                  AND newer.assessment_status = 'COMPLETED'
+                  AND (
+                      COALESCE(newer.assessed_at, newer.created_at)
+                          > COALESCE(assessment.assessed_at, assessment.created_at)
+                      OR (
+                          COALESCE(newer.assessed_at, newer.created_at)
+                              = COALESCE(assessment.assessed_at, assessment.created_at)
+                          AND (
+                              newer.created_at > assessment.created_at
+                              OR (
+                                  newer.created_at = assessment.created_at
+                                  AND newer.id > assessment.id
+                              )
+                          )
+                      )
+                  )
+            )
+        ";
+
+        return "
+            LEAST(
+                (
+                    CASE
+                        WHEN security_controls.implementation_status = 'NOT_IMPLEMENTED'
+                            THEN 30
+                        WHEN security_controls.implementation_status = 'PARTIALLY_IMPLEMENTED'
+                            THEN 15
+                        ELSE 0
+                    END
+                    +
+                    CASE
+                        WHEN security_controls.effectiveness = 'INEFFECTIVE'
+                            THEN 40
+                        WHEN security_controls.effectiveness = 'PARTIALLY_EFFECTIVE'
+                            THEN 25
+                        ELSE 0
+                    END
+                    +
+                    CASE
+                        WHEN NOT EXISTS (
+                            SELECT 1
+                            FROM security_control_assessments AS missing_assessment
+                            WHERE missing_assessment.security_control_id = security_controls.id
+                              AND missing_assessment.tenant_id = security_controls.tenant_id
+                              AND missing_assessment.assessment_status = 'COMPLETED'
+                        )
+                            THEN 10
+                        ELSE 0
+                    END
+                    +
+                    CASE
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM security_control_assessments AS assessment
+                            WHERE {$latestAssessmentCondition}
+                              AND assessment.next_assessment_at IS NOT NULL
+                              AND assessment.next_assessment_at < CURRENT_TIMESTAMP
+                        )
+                            THEN 20
+                        ELSE 0
+                    END
+                    +
+                    CASE
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM security_control_assessments AS assessment
+                            WHERE {$latestAssessmentCondition}
+                              AND NULLIF(BTRIM(assessment.findings), '') IS NOT NULL
+                        )
+                            THEN 15
+                        ELSE 0
+                    END
+                ),
+                100
+            )
+        ";
     }
 
     /**
@@ -473,67 +641,34 @@ class SecurityControlAttentionService
     }
 
     /**
-     * Calculate management attention score and priority.
+     * Resolve priority level from the database-calculated score.
      */
-    private function calculatePriority(
-        SecurityControl $control
-    ): array {
-        $score = 0;
-
-        if ($control->implementation_status === 'NOT_IMPLEMENTED') {
-            $score += 30;
-        } elseif (
-            $control->implementation_status === 'PARTIALLY_IMPLEMENTED'
-        ) {
-            $score += 15;
-        }
-
-        if ($control->effectiveness === 'INEFFECTIVE') {
-            $score += 40;
-        } elseif (
-            $control->effectiveness === 'PARTIALLY_EFFECTIVE'
-        ) {
-            $score += 25;
-        }
-
-        if ($control->latest_assessment_at === null) {
-            $score += 10;
-        }
-
-        if (
-            $control->latest_next_assessment_at !== null
-            && Carbon::parse($control->latest_next_assessment_at)->isPast()
-        ) {
-            $score += 20;
-        }
-
-        if (
-            is_string($control->latest_assessment_findings)
-            && trim($control->latest_assessment_findings) !== ''
-        ) {
-            $score += 15;
-        }
-
-        $score = min($score, 100);
-
+    private function resolvePriorityLevel(int $score): array
+    {
         if ($score >= 70) {
-            $level = self::PRIORITY_CRITICAL;
-            $label = 'بحرانی';
-        } elseif ($score >= 45) {
-            $level = self::PRIORITY_HIGH;
-            $label = 'بالا';
-        } elseif ($score >= 20) {
-            $level = self::PRIORITY_MEDIUM;
-            $label = 'متوسط';
-        } else {
-            $level = self::PRIORITY_LOW;
-            $label = 'پایین';
+            return [
+                'level' => self::PRIORITY_CRITICAL,
+                'label' => 'بحرانی',
+            ];
+        }
+
+        if ($score >= 45) {
+            return [
+                'level' => self::PRIORITY_HIGH,
+                'label' => 'بالا',
+            ];
+        }
+
+        if ($score >= 20) {
+            return [
+                'level' => self::PRIORITY_MEDIUM,
+                'label' => 'متوسط',
+            ];
         }
 
         return [
-            'score' => $score,
-            'level' => $level,
-            'label' => $label,
+            'level' => self::PRIORITY_LOW,
+            'label' => 'پایین',
         ];
     }
 
