@@ -27,13 +27,15 @@ class SecurityControlManagementService
         'metadata',
     ];
 
+    private const FRAMEWORK_MAX_LENGTH = 100;
+
     public function __construct(
         private readonly TenantContextRunner $tenantContextRunner
     ) {
     }
 
     /**
-     * List security controls with filters and pagination.
+     * List organization-wide controls with filters and pagination.
      */
     public function index(
         string $tenantId,
@@ -51,7 +53,6 @@ class SecurityControlManagementService
                 $this->applyFilters($query, $filters);
 
                 $sortBy = $filters['sort_by'] ?? 'created_at';
-
                 $sortDirection = $filters['sort_direction'] ?? 'desc';
 
                 $allowedSortFields = [
@@ -77,14 +78,17 @@ class SecurityControlManagementService
                     ->with(['owner', 'creator'])
                     ->orderBy($sortBy, $sortDirection)
                     ->paginate(
-                        min(max((int) ($filters['per_page'] ?? 20), 1), 100)
+                        min(
+                            max((int) ($filters['per_page'] ?? 20), 1),
+                            100
+                        )
                     );
             }
         );
     }
 
     /**
-     * Show a security control.
+     * Show an organization-wide control.
      */
     public function show(
         string $tenantId,
@@ -106,7 +110,7 @@ class SecurityControlManagementService
     }
 
     /**
-     * Create a security control.
+     * Create an organization-wide control.
      */
     public function create(
         string $tenantId,
@@ -127,9 +131,7 @@ class SecurityControlManagementService
 
                 $control = new SecurityControl();
 
-                $control->fill(
-                    $this->editableData($data)
-                );
+                $control->fill($this->editableData($data));
 
                 $control->tenant_id = $tenantId;
                 $control->created_by = $userId;
@@ -148,7 +150,7 @@ class SecurityControlManagementService
     }
 
     /**
-     * Update a security control.
+     * Update an organization-wide control.
      */
     public function update(
         string $tenantId,
@@ -162,11 +164,7 @@ class SecurityControlManagementService
             $tenantId,
             $userId,
             'securitycontrols.update',
-            function () use (
-                $tenantId,
-                $controlId,
-                $data
-            ) {
+            function () use ($tenantId, $controlId, $data) {
                 $control = SecurityControl::query()
                     ->where('tenant_id', $tenantId)
                     ->whereKey($controlId)
@@ -183,10 +181,7 @@ class SecurityControlManagementService
                     );
                 }
 
-                $control->fill(
-                    $this->editableData($data)
-                );
-
+                $control->fill($this->editableData($data));
                 $control->save();
 
                 return $control->load(['owner', 'creator']);
@@ -240,7 +235,7 @@ class SecurityControlManagementService
     }
 
     /**
-     * Apply supported search filters.
+     * Apply search, organizational and framework filters.
      */
     private function applyFilters(
         Builder $query,
@@ -275,10 +270,19 @@ class SecurityControlManagementService
                 $query->where($field, $filters[$field]);
             }
         }
+
+        if (!empty($filters['framework'])) {
+            $framework = $filters['framework'];
+
+            $query->whereJsonContains(
+                'frameworks',
+                $framework
+            );
+        }
     }
 
     /**
-     * Validate control fields and enum values.
+     * Validate control fields and framework structures.
      */
     private function validateControlData(
         array $data,
@@ -322,6 +326,12 @@ class SecurityControlManagementService
         }
 
         if (
+            isset($data['frameworks'])
+        ) {
+            $this->validateFrameworks($data['frameworks']);
+        }
+
+        if (
             isset($data['implementation_status']) &&
             !in_array(
                 $data['implementation_status'],
@@ -352,17 +362,6 @@ class SecurityControlManagementService
         }
 
         if (
-            array_key_exists('frameworks', $data) &&
-            !is_array($data['frameworks'])
-        ) {
-            throw ValidationException::withMessages([
-                'frameworks' => [
-                    'Frameworks must be an array.',
-                ],
-            ]);
-        }
-
-        if (
             array_key_exists('evidence_requirements', $data) &&
             !is_array($data['evidence_requirements'])
         ) {
@@ -380,6 +379,57 @@ class SecurityControlManagementService
             throw ValidationException::withMessages([
                 'metadata' => [
                     'Metadata must be an object or array.',
+                ],
+            ]);
+        }
+    }
+
+    /**
+     * Validate frameworks as a normalized array of strings.
+     */
+    private function validateFrameworks(mixed $frameworks): void
+    {
+        if (!is_array($frameworks)) {
+            throw ValidationException::withMessages([
+                'frameworks' => [
+                    'Frameworks must be an array of strings.',
+                ],
+            ]);
+        }
+
+        if (count($frameworks) > 50) {
+            throw ValidationException::withMessages([
+                'frameworks' => [
+                    'A maximum of 50 frameworks is allowed.',
+                ],
+            ]);
+        }
+
+        foreach ($frameworks as $index => $framework) {
+            if (
+                !is_string($framework) ||
+                trim($framework) === '' ||
+                mb_strlen(trim($framework)) > self::FRAMEWORK_MAX_LENGTH
+            ) {
+                throw ValidationException::withMessages([
+                    "frameworks.{$index}" => [
+                        'Each framework must be a non-empty string with a maximum length of 100 characters.',
+                    ],
+                ]);
+            }
+        }
+
+        $normalized = array_map(
+            static fn (string $framework) => mb_strtolower(
+                trim($framework)
+            ),
+            $frameworks
+        );
+
+        if (count($normalized) !== count(array_unique($normalized))) {
+            throw ValidationException::withMessages([
+                'frameworks' => [
+                    'Duplicate frameworks are not allowed.',
                 ],
             ]);
         }
