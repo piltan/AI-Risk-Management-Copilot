@@ -3,7 +3,9 @@
 
 namespace App\Services\Rbac;
 
+use App\Models\RolePermissionAudit;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class RevokeRolePermissions
@@ -11,22 +13,30 @@ class RevokeRolePermissions
     /**
      * Revoke permissions from a role within a tenant.
      *
-     * @return int Number of removed permissions
+     * @return int Number of removed permissions.
      */
     public function revoke(
         string $tenantId,
         string $actorRoleCode,
         string $targetRoleId,
-        array $permissionCodes
+        array $permissionCodes,
+        ?string $actorUserId = null,
+        string $source = 'API'
     ): int {
-        /*
-         * 1. Validate input before normalization.
-         */
         $this->validatePermissionCodes($permissionCodes);
 
         $permissionCodes = array_values(
             array_unique($permissionCodes)
         );
+
+        if (
+            $actorUserId !== null &&
+            !Str::isUuid($actorUserId)
+        ) {
+            throw ValidationException::withMessages([
+                'actor_user_id' => ['Invalid actor identifier.'],
+            ]);
+        }
 
         $connection = DB::connection();
 
@@ -35,12 +45,12 @@ class RevokeRolePermissions
             $tenantId,
             $actorRoleCode,
             $targetRoleId,
-            $permissionCodes
-        ) {
+            $permissionCodes,
+            $actorUserId,
+            $source
+        ): int {
             /*
-             * 2. Serialize RBAC changes within this tenant.
-             *
-             * Must use exactly the same lock as GrantRolePermissions.
+             * 1. Serialize RBAC changes within this tenant.
              */
             $connection->select(
                 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
@@ -48,7 +58,7 @@ class RevokeRolePermissions
             );
 
             /*
-             * 3. Lock and validate actor role.
+             * 2. Lock and validate actor role.
              */
             $actorRole = $connection
                 ->table('tenant_roles')
@@ -58,10 +68,14 @@ class RevokeRolePermissions
                 ->lockForUpdate()
                 ->first();
 
-            abort_unless($actorRole, 403);
+            abort_unless(
+                $actorRole !== null,
+                403,
+                'Active actor role not found.'
+            );
 
             /*
-             * 4. Load actor permissions.
+             * 3. Load actor permissions.
              */
             $actorPermissions = $connection
                 ->table('role_permissions')
@@ -71,19 +85,13 @@ class RevokeRolePermissions
                     '=',
                     'role_permissions.permission_id'
                 )
-                ->where(
-                    'role_permissions.tenant_id',
-                    $tenantId
-                )
-                ->where(
-                    'role_permissions.role_id',
-                    $actorRole->id
-                )
+                ->where('role_permissions.tenant_id', $tenantId)
+                ->where('role_permissions.role_id', $actorRole->id)
                 ->pluck('permissions.code')
                 ->all();
 
             /*
-             * 5. Verify permission-management authority.
+             * 4. Verify permission-management authority.
              */
             abort_unless(
                 in_array(
@@ -91,11 +99,12 @@ class RevokeRolePermissions
                     $actorPermissions,
                     true
                 ),
-                403
+                403,
+                'Permission management is not allowed.'
             );
 
             /*
-             * 6. Lock target role.
+             * 5. Lock target role.
              */
             $targetRole = $connection
                 ->table('tenant_roles')
@@ -105,30 +114,30 @@ class RevokeRolePermissions
                 ->lockForUpdate()
                 ->first();
 
-            abort_unless($targetRole, 404);
+            abort_unless(
+                $targetRole !== null,
+                404,
+                'Target role not found.'
+            );
 
             /*
-             * 7. Protect OWNER role.
+             * 6. Protect OWNER role.
              */
-            if ($targetRole->role_code === 'OWNER') {
-                abort(
-                    403,
-                    'The OWNER role cannot be modified.'
-                );
-            }
+            abort_unless(
+                $targetRole->role_code !== 'OWNER',
+                403,
+                'The OWNER role cannot be modified.'
+            );
 
             /*
-             * 8. Resolve requested permissions.
+             * 7. Resolve requested permissions.
              */
             $permissions = $connection
                 ->table('permissions')
                 ->whereIn('code', $permissionCodes)
                 ->get(['id', 'code']);
 
-            if (
-                $permissions->count() !==
-                count($permissionCodes)
-            ) {
+            if ($permissions->count() !== count($permissionCodes)) {
                 throw ValidationException::withMessages([
                     'permissions' => [
                         'One or more permissions do not exist.',
@@ -137,23 +146,18 @@ class RevokeRolePermissions
             }
 
             /*
-             * 9. Prevent unauthorized permission revocation.
-             *
-             * Actor can revoke only permissions it possesses.
+             * 8. Prevent unauthorized permission revocation.
              */
             foreach ($permissionCodes as $permissionCode) {
-                if (
-                    ! in_array(
+                abort_unless(
+                    in_array(
                         $permissionCode,
                         $actorPermissions,
                         true
-                    )
-                ) {
-                    abort(
-                        403,
-                        'You cannot revoke a permission you do not possess.'
-                    );
-                }
+                    ),
+                    403,
+                    'You cannot revoke a permission you do not possess.'
+                );
             }
 
             $permissionIds = $permissions
@@ -161,7 +165,7 @@ class RevokeRolePermissions
                 ->all();
 
             /*
-             * 10. Lock existing target assignments.
+             * 9. Lock existing target assignments.
              */
             $existingAssignments = $connection
                 ->table('role_permissions')
@@ -179,13 +183,7 @@ class RevokeRolePermissions
             }
 
             /*
-             * 11. Protect the last active permission administrator.
-             *
-             * Another role must:
-             * - Be active.
-             * - Have role.assign_permissions.
-             * - Have at least one active, non-expired membership.
-             * - Belong to an active user.
+             * 10. Protect the last active permission administrator.
              */
             $assignPermission = $permissions->firstWhere(
                 'code',
@@ -236,31 +234,18 @@ class RevokeRolePermissions
                             '=',
                             'tenant_user_memberships.user_id'
                         )
-                        ->where(
-                            'tenant_roles.tenant_id',
-                            $tenantId
-                        )
+                        ->where('tenant_roles.tenant_id', $tenantId)
                         ->where(
                             'role_permissions.permission_id',
                             $assignPermission->id
                         )
-                        ->where(
-                            'tenant_roles.is_active',
-                            true
-                        )
-                        ->where(
-                            'tenant_roles.id',
-                            '<>',
-                            $targetRoleId
-                        )
+                        ->where('tenant_roles.is_active', true)
+                        ->where('tenant_roles.id', '<>', $targetRoleId)
                         ->where(
                             'tenant_user_memberships.status',
                             'ACTIVE'
                         )
-                        ->where(
-                            'users.is_active',
-                            true
-                        )
+                        ->where('users.is_active', true)
                         ->where(function ($query) {
                             $query
                                 ->whereNull(
@@ -283,7 +268,54 @@ class RevokeRolePermissions
             }
 
             /*
-             * 12. Delete requested assignments.
+             * 11. Capture audit data before deletion.
+             */
+            $now = now();
+
+            $auditRows = [];
+
+            foreach ($existingAssignments as $assignment) {
+                $permission = $permissions->firstWhere(
+                    'id',
+                    $assignment->permission_id
+                );
+
+                if ($permission === null) {
+                    continue;
+                }
+
+                $auditRows[] = [
+                    'id' => (string) Str::uuid(),
+                    'tenant_id' => $tenantId,
+                    'event_type' => RolePermissionAudit::EVENT_REVOKED,
+                    'actor_user_id' => $actorUserId,
+                    'actor_role_code' => $actorRoleCode,
+                    'target_role_id' => $targetRoleId,
+                    'target_role_code' => $targetRole->role_code,
+                    'permission_id' => $permission->id,
+                    'permission_code' => $permission->code,
+                    'role_permission_id' => $assignment->id,
+                    'source' => $source,
+                    'metadata' => json_encode([
+                        'actor_role_id' => $actorRole->id,
+                    ]),
+                    'occurred_at' => $now,
+                ];
+            }
+
+            /*
+             * 12. Record audit events.
+             *
+             * Same transaction as the deletion.
+             */
+            if (!empty($auditRows)) {
+                $connection
+                    ->table('role_permission_audits')
+                    ->insert($auditRows);
+            }
+
+            /*
+             * 13. Delete requested assignments.
              */
             return $connection
                 ->table('role_permissions')
@@ -313,11 +345,11 @@ class RevokeRolePermissions
 
         foreach ($permissionCodes as $permissionCode) {
             if (
-                ! is_string($permissionCode) ||
-                ! preg_match(
+                !is_string($permissionCode) ||
+                preg_match(
                     '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/',
                     $permissionCode
-                )
+                ) !== 1
             ) {
                 throw ValidationException::withMessages([
                     'permissions' => [
