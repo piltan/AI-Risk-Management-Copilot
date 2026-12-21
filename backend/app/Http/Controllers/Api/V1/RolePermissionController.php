@@ -9,7 +9,9 @@ use App\Services\Rbac\RevokeRolePermissions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Illuminate\Support\Str;
 
 class RolePermissionController extends Controller
 {
@@ -21,20 +23,18 @@ class RolePermissionController extends Controller
         string $tenant_id,
         string $role_id
     ): JsonResponse {
-        $connection = DB::connection();
-
         $trustedTenantId = $this->resolveTenantContext(
             $request,
             $tenant_id
         );
 
         $role = $this->findTenantRole(
-            $connection,
+            DB::connection(),
             $trustedTenantId,
             $role_id
         );
 
-        $permissions = $connection
+        $permissions = DB::connection()
             ->table('role_permissions')
             ->join(
                 'permissions',
@@ -42,14 +42,8 @@ class RolePermissionController extends Controller
                 '=',
                 'role_permissions.permission_id'
             )
-            ->where(
-                'role_permissions.tenant_id',
-                $trustedTenantId
-            )
-            ->where(
-                'role_permissions.role_id',
-                $role->id
-            )
+            ->where('role_permissions.tenant_id', $trustedTenantId)
+            ->where('role_permissions.role_id', $role->id)
             ->orderBy('permissions.module')
             ->orderBy('permissions.code')
             ->get([
@@ -82,20 +76,19 @@ class RolePermissionController extends Controller
         string $role_id,
         GrantRolePermissions $grantRolePermissions
     ): JsonResponse {
-        $connection = DB::connection();
-
         $trustedTenantId = $this->resolveTenantContext(
             $request,
             $tenant_id
         );
 
         $this->findTenantRole(
-            $connection,
+            DB::connection(),
             $trustedTenantId,
             $role_id
         );
 
         $actorRoleCode = $this->resolveActorRole($request);
+        $actorUserId = $this->resolveActorUserId($request);
 
         $validated = $request->validate([
             'permissions' => [
@@ -104,7 +97,6 @@ class RolePermissionController extends Controller
                 'min:1',
                 'max:100',
             ],
-
             'permissions.*' => [
                 'required',
                 'string',
@@ -116,10 +108,12 @@ class RolePermissionController extends Controller
         ]);
 
         $grantedCount = $grantRolePermissions->grant(
-            $trustedTenantId,
-            $actorRoleCode,
-            $role_id,
-            $validated['permissions']
+            tenantId: $trustedTenantId,
+            actorRoleCode: $actorRoleCode,
+            targetRoleId: $role_id,
+            permissionCodes: $validated['permissions'],
+            actorUserId: $actorUserId,
+            source: 'API'
         );
 
         return response()->json([
@@ -137,20 +131,19 @@ class RolePermissionController extends Controller
         string $role_id,
         RevokeRolePermissions $revokeRolePermissions
     ): JsonResponse {
-        $connection = DB::connection();
-
         $trustedTenantId = $this->resolveTenantContext(
             $request,
             $tenant_id
         );
 
         $this->findTenantRole(
-            $connection,
+            DB::connection(),
             $trustedTenantId,
             $role_id
         );
 
         $actorRoleCode = $this->resolveActorRole($request);
+        $actorUserId = $this->resolveActorUserId($request);
 
         $validated = $request->validate([
             'permissions' => [
@@ -159,7 +152,6 @@ class RolePermissionController extends Controller
                 'min:1',
                 'max:100',
             ],
-
             'permissions.*' => [
                 'required',
                 'string',
@@ -171,10 +163,12 @@ class RolePermissionController extends Controller
         ]);
 
         $revokedCount = $revokeRolePermissions->revoke(
-            $trustedTenantId,
-            $actorRoleCode,
-            $role_id,
-            $validated['permissions']
+            tenantId: $trustedTenantId,
+            actorRoleCode: $actorRoleCode,
+            targetRoleId: $role_id,
+            permissionCodes: $validated['permissions'],
+            actorUserId: $actorUserId,
+            source: 'API'
         );
 
         return response()->json([
@@ -190,19 +184,20 @@ class RolePermissionController extends Controller
         Request $request,
         string $routeTenantId
     ): string {
-        $trustedTenantId = $request->attributes->get(
-            'tenant_id'
-        );
+        $trustedTenantId = $request->attributes->get('tenant_id');
 
         abort_unless(
             is_string($trustedTenantId) &&
-            $trustedTenantId !== '' &&
-            strtolower($trustedTenantId) === strtolower($routeTenantId),
+            Str::isUuid($trustedTenantId) &&
+            hash_equals(
+                strtolower($trustedTenantId),
+                strtolower($routeTenantId)
+            ),
             403,
             'Tenant context mismatch.'
         );
 
-        return $trustedTenantId;
+        return strtolower($trustedTenantId);
     }
 
     /**
@@ -213,10 +208,16 @@ class RolePermissionController extends Controller
         string $tenantId,
         string $roleId
     ): object {
+        abort_unless(
+            Str::isUuid($roleId),
+            404,
+            'Invalid role identifier.'
+        );
+
         $role = $connection
             ->table('tenant_roles')
             ->where('tenant_id', $tenantId)
-            ->where('id', $roleId)
+            ->where('id', strtolower($roleId))
             ->first();
 
         abort_unless(
@@ -231,20 +232,33 @@ class RolePermissionController extends Controller
     /**
      * Resolve the actor role from trusted middleware attributes.
      */
-    private function resolveActorRole(
-        Request $request
-    ): string {
-        $actorRoleCode = $request->attributes->get(
-            'tenant_role'
-        );
+    private function resolveActorRole(Request $request): string
+    {
+        $actorRoleCode = $request->attributes->get('tenant_role');
 
         abort_unless(
             is_string($actorRoleCode) &&
-            $actorRoleCode !== '',
+            preg_match('/\A[A-Z][A-Z0-9_]{1,49}\z/', $actorRoleCode) === 1,
             403,
             'Valid tenant role is required.'
         );
 
         return $actorRoleCode;
+    }
+
+    /**
+     * Resolve the authenticated actor user identifier.
+     */
+    private function resolveActorUserId(Request $request): string
+    {
+        $userId = $request->user()?->getAuthIdentifier();
+
+        abort_unless(
+            is_string($userId) && Str::isUuid($userId),
+            403,
+            'Authenticated user identifier is invalid.'
+        );
+
+        return strtolower($userId);
     }
 }
