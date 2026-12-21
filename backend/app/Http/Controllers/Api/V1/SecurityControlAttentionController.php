@@ -34,6 +34,7 @@ class SecurityControlAttentionController extends Controller
                 'owner_user_id',
                 'date_from',
                 'date_to',
+                'priority',
                 'sort_by',
                 'sort_direction',
                 'per_page',
