@@ -6,8 +6,10 @@ namespace App\Services\SecurityControls;
 use App\Models\SecurityControl;
 use App\Services\Tenant\TenantContextRunner;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 class SecurityControlDashboardService
 {
@@ -31,120 +33,79 @@ class SecurityControlDashboardService
             $userId,
             'securitycontrols.view',
             function () use ($tenantId, $filters): array {
-                $baseQuery = $this->filteredControlsQuery($filters);
+                $baseQuery = SecurityControl::query()
+                    ->where('tenant_id', $tenantId);
+
+                $this->applyFilters($baseQuery, $filters);
 
                 $totalControls = (clone $baseQuery)->count();
 
                 $applicableControls = (clone $baseQuery)
                     ->where(
-                        'security_controls.implementation_status',
+                        'implementation_status',
                         '!=',
                         'NOT_APPLICABLE'
                     )
                     ->count();
 
                 $implementedControls = (clone $baseQuery)
-                    ->where(
-                        'security_controls.implementation_status',
-                        'IMPLEMENTED'
-                    )
+                    ->where('implementation_status', 'IMPLEMENTED')
                     ->count();
 
                 $effectiveControls = (clone $baseQuery)
-                    ->where(
-                        'security_controls.effectiveness',
-                        'EFFECTIVE'
-                    )
+                    ->where('effectiveness', 'EFFECTIVE')
                     ->count();
 
-                $partiallyEffectiveControls = (clone $baseQuery)
-                    ->where(
-                        'security_controls.effectiveness',
-                        'PARTIALLY_EFFECTIVE'
-                    )
+                $assessedControls = (clone $baseQuery)
+                    ->where('effectiveness', '!=', 'NOT_ASSESSED')
                     ->count();
 
-                $ineffectiveControls = (clone $baseQuery)
-                    ->where(
-                        'security_controls.effectiveness',
-                        'INEFFECTIVE'
-                    )
-                    ->count();
+                $controlsWithoutAssessment = $this
+                    ->controlsWithoutCompletedAssessment($baseQuery);
 
-                $latestAssessments = $this->latestAssessmentsQuery(
+                $latestAssessments = $this->latestCompletedAssessmentsQuery(
                     $tenantId,
                     $filters
                 );
 
-                $assessedControls = (clone $latestAssessments)
-                    ->where('a.effectiveness', '!=', 'NOT_ASSESSED')
-                    ->count();
-
-                $effectiveLatestAssessments = (clone $latestAssessments)
-                    ->where('a.effectiveness', 'EFFECTIVE')
-                    ->count();
-
-                $controlsWithoutAssessment = (clone $baseQuery)
-                    ->whereNotExists(function ($query): void {
-                        $query
-                            ->selectRaw('1')
-                            ->from('security_control_assessments as a')
-                            ->whereColumn(
-                                'a.security_control_id',
-                                'security_controls.id'
-                            )
-                            ->whereColumn(
-                                'a.tenant_id',
-                                'security_controls.tenant_id'
-                            )
-                            ->where('a.assessment_status', 'COMPLETED');
-                    })
-                    ->count();
-
                 $overdueAssessments = (clone $latestAssessments)
-                    ->whereNotNull('a.next_assessment_at')
-                    ->where('a.next_assessment_at', '<', now())
-                    ->count();
+                    ->whereNotNull('assessment.next_assessment_at')
+                    ->where('assessment.next_assessment_at', '<', now())
+                    ->distinct()
+                    ->count('assessment.security_control_id');
 
                 $controlsWithFindings = (clone $latestAssessments)
                     ->whereRaw(
-                        "NULLIF(BTRIM(a.findings), '') IS NOT NULL"
+                        "NULLIF(BTRIM(assessment.findings), '') IS NOT NULL"
                     )
-                    ->count();
+                    ->distinct()
+                    ->count('assessment.security_control_id');
 
-                $controlsRequiringAttention = (clone $baseQuery)
-                    ->where(function ($query): void {
-                        $query
-                            ->whereIn(
-                                'security_controls.implementation_status',
-                                [
-                                    'NOT_IMPLEMENTED',
-                                    'PARTIALLY_IMPLEMENTED',
-                                ]
-                            )
-                            ->orWhereIn(
-                                'security_controls.effectiveness',
-                                [
-                                    'PARTIALLY_EFFECTIVE',
-                                    'INEFFECTIVE',
-                                ]
-                            );
-                    })
-                    ->count();
+                $latestAssessmentEffectiveness = $this
+                    ->latestAssessmentEffectivenessDistribution(
+                        $latestAssessments
+                    );
 
-                $implementationRate = $applicableControls > 0
-                    ? round(
-                        ($implementedControls / $applicableControls) * 100,
-                        2
-                    )
-                    : 0;
+                $implementationDistribution = $this
+                    ->implementationDistribution($baseQuery);
 
-                $effectivenessRate = $assessedControls > 0
-                    ? round(
-                        ($effectiveLatestAssessments / $assessedControls) * 100,
-                        2
-                    )
-                    : 0;
+                $effectivenessDistribution = $this
+                    ->effectivenessDistribution($baseQuery);
+
+                $domainDistribution = $this
+                    ->domainDistribution($baseQuery);
+
+                $typeDistribution = $this
+                    ->typeDistribution($baseQuery);
+
+                $frameworkDistribution = $this
+                    ->frameworkDistribution($tenantId, $filters);
+
+                $monthlyTrend = $this
+                    ->monthlyTrend($baseQuery);
+
+                $controlsRequiringAttention = $this
+                    ->controlsRequiringAttention($baseQuery);
 
                 return [
                     'overview' => [
@@ -154,49 +115,37 @@ class SecurityControlDashboardService
                         'effective_controls' => $effectiveControls,
                         'assessed_controls' => $assessedControls,
                         'controls_without_assessment' => $controlsWithoutAssessment,
-                        'overdue_assessments' => $overdueAssessments,
                         'controls_with_findings' => $controlsWithFindings,
+                        'overdue_assessments' => $overdueAssessments,
                         'controls_requiring_attention' => $controlsRequiringAttention,
                     ],
 
                     'rates' => [
-                        'implementation_rate' => $implementationRate,
-                        'effectiveness_rate' => $effectivenessRate,
+                        'implementation_rate' => $applicableControls > 0
+                            ? round(
+                                ($implementedControls / $applicableControls) * 100,
+                                2
+                            )
+                            : 0,
+
+                        'effectiveness_rate' => $assessedControls > 0
+                            ? round(
+                                ($effectiveControls / $assessedControls) * 100,
+                                2
+                            )
+                            : 0,
                     ],
 
                     'distributions' => [
-                        'implementation' => $this->valueDistribution(
-                            $baseQuery,
-                            'implementation_status'
-                        ),
-
-                        'effectiveness' => $this->valueDistribution(
-                            $baseQuery,
-                            'effectiveness'
-                        ),
-
-                        'latest_assessment_effectiveness' =>
-                            $this->latestAssessmentEffectivenessDistribution(
-                                $latestAssessments
-                            ),
-
-                        'domain' => $this->columnDistribution(
-                            $baseQuery,
-                            'control_domain'
-                        ),
-
-                        'type' => $this->columnDistribution(
-                            $baseQuery,
-                            'control_type'
-                        ),
-
-                        'framework' => $this->frameworkDistribution(
-                            $tenantId,
-                            $filters
-                        ),
+                        'implementation' => $implementationDistribution,
+                        'effectiveness' => $effectivenessDistribution,
+                        'latest_assessment_effectiveness' => $latestAssessmentEffectiveness,
+                        'domain' => $domainDistribution,
+                        'type' => $typeDistribution,
+                        'framework' => $frameworkDistribution,
                     ],
 
-                    'monthly_trend' => $this->monthlyTrend($baseQuery),
+                    'monthly_trend' => $monthlyTrend,
 
                     'filters' => $filters,
 
@@ -207,76 +156,116 @@ class SecurityControlDashboardService
     }
 
     /**
-     * Build the tenant-scoped controls query with dashboard filters.
+     * Validate dashboard filters.
      */
-    private function filteredControlsQuery(
-        array $filters
-    ): EloquentBuilder {
-        $query = SecurityControl::query()
-            ->whereNotNull('security_controls.id');
+    private function validateFilters(array $filters): array
+    {
+        return Validator::make($filters, [
+            'date_from' => [
+                'nullable',
+                'date',
+            ],
 
-        $this->applyControlFilters(
-            $query,
-            $filters,
-            'security_controls'
-        );
+            'date_to' => [
+                'nullable',
+                'date',
+                'after_or_equal:date_from',
+            ],
 
-        return $query;
+            'control_domain' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
+            'control_type' => [
+                'nullable',
+                Rule::in(SecurityControl::TYPES),
+            ],
+
+            'framework' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
+            'implementation_status' => [
+                'nullable',
+                Rule::in(SecurityControl::IMPLEMENTATION_STATUSES),
+            ],
+
+            'effectiveness' => [
+                'nullable',
+                Rule::in(SecurityControl::EFFECTIVENESS_LEVELS),
+            ],
+
+            'owner_user_id' => [
+                'nullable',
+                'uuid',
+            ],
+        ])->validate();
     }
 
     /**
-     * Apply shared filters to a control query.
+     * Apply filters to a security control query.
      */
-    private function applyControlFilters(
-        $query,
-        array $filters,
-        string $tableAlias
+    private function applyFilters(
+        EloquentBuilder $query,
+        array $filters
     ): void {
+        $this->applyQueryFilters($query, $filters);
+    }
+
+    /**
+     * Apply common control filters.
+     *
+     * The optional alias is used by queries containing table aliases.
+     */
+    private function applyQueryFilters(
+        QueryBuilder|EloquentBuilder $query,
+        array $filters,
+        string $alias = ''
+    ): void {
+        $prefix = $alias !== '' ? $alias . '.' : '';
+
         if (!empty($filters['control_domain'])) {
             $query->where(
-                "{$tableAlias}.control_domain",
+                $prefix . 'control_domain',
                 $filters['control_domain']
             );
         }
 
         if (!empty($filters['control_type'])) {
             $query->where(
-                "{$tableAlias}.control_type",
+                $prefix . 'control_type',
                 $filters['control_type']
             );
         }
 
         if (!empty($filters['implementation_status'])) {
             $query->where(
-                "{$tableAlias}.implementation_status",
+                $prefix . 'implementation_status',
                 $filters['implementation_status']
             );
         }
 
         if (!empty($filters['effectiveness'])) {
             $query->where(
-                "{$tableAlias}.effectiveness",
+                $prefix . 'effectiveness',
                 $filters['effectiveness']
             );
         }
 
         if (!empty($filters['owner_user_id'])) {
             $query->where(
-                "{$tableAlias}.owner_user_id",
+                $prefix . 'owner_user_id',
                 $filters['owner_user_id']
-            );
-        }
-
-        if (!empty($filters['framework'])) {
-            $query->whereJsonContains(
-                "{$tableAlias}.frameworks",
-                $filters['framework']
             );
         }
 
         if (!empty($filters['date_from'])) {
             $query->whereDate(
-                "{$tableAlias}.created_at",
+                $prefix . 'created_at',
                 '>=',
                 $filters['date_from']
             );
@@ -284,257 +273,290 @@ class SecurityControlDashboardService
 
         if (!empty($filters['date_to'])) {
             $query->whereDate(
-                "{$tableAlias}.created_at",
+                $prefix . 'created_at',
                 '<=',
                 $filters['date_to']
+            );
+        }
+
+        if (!empty($filters['framework'])) {
+            $query->whereJsonContains(
+                $prefix . 'frameworks',
+                $filters['framework']
             );
         }
     }
 
     /**
-     * Return only the latest completed assessment for each control.
-     *
-     * COALESCE handles records where assessed_at is null.
-     * The ID provides deterministic ordering when timestamps are equal.
+     * Count controls that do not have a completed assessment.
      */
-    private function latestAssessmentsQuery(
-        string $tenantId,
-        array $filters
-    ) {
-        $query = DB::table('security_control_assessments as a')
-            ->where('a.tenant_id', $tenantId)
-            ->where('a.assessment_status', 'COMPLETED')
-            ->whereExists(function ($controlQuery) use ($filters): void {
-                $controlQuery
-                    ->selectRaw('1')
-                    ->from('security_controls as sc')
-                    ->whereColumn('sc.id', 'a.security_control_id')
-                    ->whereColumn('sc.tenant_id', 'a.tenant_id');
-
-                $this->applyControlFilters(
-                    $controlQuery,
-                    $filters,
-                    'sc'
-                );
-            })
-            ->whereNotExists(function ($newerQuery): void {
-                $newerQuery
-                    ->selectRaw('1')
-                    ->from('security_control_assessments as newer')
+    private function controlsWithoutCompletedAssessment(
+        EloquentBuilder $baseQuery
+    ): int {
+        return (clone $baseQuery)
+            ->whereNotExists(function (QueryBuilder $query): void {
+                $query->selectRaw('1')
+                    ->from('security_control_assessments as assessment')
                     ->whereColumn(
-                        'newer.tenant_id',
-                        'a.tenant_id'
+                        'assessment.security_control_id',
+                        'security_controls.id'
                     )
                     ->whereColumn(
+                        'assessment.tenant_id',
+                        'security_controls.tenant_id'
+                    )
+                    ->where('assessment.assessment_status', 'COMPLETED');
+            })
+            ->count();
+    }
+
+    /**
+     * Build a query containing only the latest completed assessment
+     * for each control.
+     *
+     * Latest ordering:
+     * 1. COALESCE(assessed_at, created_at)
+     * 2. created_at
+     * 3. id
+     */
+    private function latestCompletedAssessmentsQuery(
+        string $tenantId,
+        array $filters
+    ): QueryBuilder {
+        return DB::table('security_control_assessments as assessment')
+            ->where('assessment.tenant_id', $tenantId)
+            ->where('assessment.assessment_status', 'COMPLETED')
+
+            ->whereExists(function (QueryBuilder $query) use ($tenantId, $filters): void {
+                $query->selectRaw('1')
+                    ->from('security_controls as control')
+                    ->whereColumn(
+                        'control.id',
+                        'assessment.security_control_id'
+                    )
+                    ->where('control.tenant_id', $tenantId);
+
+                $this->applyQueryFilters(
+                    $query,
+                    $filters,
+                    'control'
+                );
+            })
+
+            ->whereNotExists(function (QueryBuilder $query): void {
+                $query->selectRaw('1')
+                    ->from('security_control_assessments as newer')
+                    ->whereColumn(
                         'newer.security_control_id',
-                        'a.security_control_id'
+                        'assessment.security_control_id'
+                    )
+                    ->whereColumn(
+                        'newer.tenant_id',
+                        'assessment.tenant_id'
                     )
                     ->where('newer.assessment_status', 'COMPLETED')
                     ->whereRaw(
                         "(
                             COALESCE(newer.assessed_at, newer.created_at)
-                                > COALESCE(a.assessed_at, a.created_at)
+                                > COALESCE(assessment.assessed_at, assessment.created_at)
+
                             OR (
                                 COALESCE(newer.assessed_at, newer.created_at)
-                                    = COALESCE(a.assessed_at, a.created_at)
-                                AND newer.id > a.id
+                                    = COALESCE(assessment.assessed_at, assessment.created_at)
+
+                                AND (
+                                    newer.created_at > assessment.created_at
+
+                                    OR (
+                                        newer.created_at = assessment.created_at
+                                        AND newer.id > assessment.id
+                                    )
+                                )
                             )
                         )"
                     );
             });
-
-        return $query;
     }
 
     /**
-     * Count records grouped by a known control column.
+     * Implementation status distribution.
      */
-    private function valueDistribution(
-        EloquentBuilder $baseQuery,
-        string $column
+    private function implementationDistribution(
+        EloquentBuilder $baseQuery
     ): array {
-        $allowedColumns = [
-            'implementation_status',
-            'effectiveness',
-        ];
+        $counts = (clone $baseQuery)
+            ->selectRaw('implementation_status, COUNT(*) AS total')
+            ->groupBy('implementation_status')
+            ->pluck('total', 'implementation_status');
 
-        if (!in_array($column, $allowedColumns, true)) {
-            throw new \InvalidArgumentException(
-                'Unsupported distribution column.'
-            );
+        $distribution = [];
+
+        foreach (SecurityControl::IMPLEMENTATION_STATUSES as $status) {
+            $distribution[$status] = (int) ($counts[$status] ?? 0);
         }
 
-        return (clone $baseQuery)
-            ->selectRaw(
-                "security_controls.{$column} as value, COUNT(*)::int as total"
-            )
-            ->groupBy("security_controls.{$column}")
-            ->orderBy("security_controls.{$column}")
-            ->get()
-            ->mapWithKeys(function ($row): array {
-                return [
-                    $row->value ?? 'UNSPECIFIED' => (int) $row->total,
-                ];
-            })
-            ->all();
+        return $distribution;
     }
 
     /**
-     * Group controls by domain or type.
+     * Effectiveness distribution.
      */
-    private function columnDistribution(
-        EloquentBuilder $baseQuery,
-        string $column
+    private function effectivenessDistribution(
+        EloquentBuilder $baseQuery
     ): array {
-        $allowedColumns = [
-            'control_domain',
-            'control_type',
-        ];
+        $counts = (clone $baseQuery)
+            ->selectRaw('effectiveness, COUNT(*) AS total')
+            ->groupBy('effectiveness')
+            ->pluck('total', 'effectiveness');
 
-        if (!in_array($column, $allowedColumns, true)) {
-            throw new \InvalidArgumentException(
-                'Unsupported distribution column.'
-            );
+        $distribution = [];
+
+        foreach (SecurityControl::EFFECTIVENESS_LEVELS as $level) {
+            $distribution[$level] = (int) ($counts[$level] ?? 0);
         }
 
-        return (clone $baseQuery)
-            ->selectRaw(
-                "COALESCE(security_controls.{$column}, 'UNSPECIFIED') as value, COUNT(*)::int as total"
-            )
-            ->groupBy("security_controls.{$column}")
-            ->orderBy("security_controls.{$column}")
-            ->get()
-            ->mapWithKeys(function ($row): array {
-                return [
-                    $row->value => (int) $row->total,
-                ];
-            })
-            ->all();
+        return $distribution;
     }
 
     /**
-     * Group the latest completed assessments by effectiveness.
+     * Latest completed assessment effectiveness distribution.
      */
     private function latestAssessmentEffectivenessDistribution(
-        $latestAssessments
+        QueryBuilder $latestAssessments
     ): array {
-        return (clone $latestAssessments)
+        $counts = (clone $latestAssessments)
+            ->selectRaw('assessment.effectiveness, COUNT(*) AS total')
+            ->groupBy('assessment.effectiveness')
+            ->pluck('total', 'assessment.effectiveness');
+
+        $distribution = [];
+
+        foreach (SecurityControl::EFFECTIVENESS_LEVELS as $level) {
+            $distribution[$level] = (int) ($counts[$level] ?? 0);
+        }
+
+        return $distribution;
+    }
+
+    /**
+     * Control domain distribution.
+     */
+    private function domainDistribution(
+        EloquentBuilder $baseQuery
+    ): array {
+        return (clone $baseQuery)
             ->selectRaw(
-                "a.effectiveness as value, COUNT(*)::int as total"
+                "COALESCE(NULLIF(control_domain, ''), 'UNCLASSIFIED') AS domain, COUNT(*) AS total"
             )
-            ->groupBy('a.effectiveness')
-            ->orderBy('a.effectiveness')
+            ->groupBy('domain')
+            ->orderByDesc('total')
             ->get()
-            ->mapWithKeys(function ($row): array {
-                return [
-                    $row->value ?? 'UNSPECIFIED' => (int) $row->total,
-                ];
-            })
+            ->map(fn ($row): array => [
+                'domain' => $row->domain,
+                'total' => (int) $row->total,
+            ])
             ->all();
     }
 
     /**
-     * Expand framework arrays and count distinct controls per framework.
+     * Control type distribution.
+     */
+    private function typeDistribution(
+        EloquentBuilder $baseQuery
+    ): array {
+        $counts = (clone $baseQuery)
+            ->selectRaw('control_type, COUNT(*) AS total')
+            ->groupBy('control_type')
+            ->pluck('total', 'control_type');
+
+        $distribution = [];
+
+        foreach (SecurityControl::TYPES as $type) {
+            $distribution[$type] = (int) ($counts[$type] ?? 0);
+        }
+
+        return $distribution;
+    }
+
+    /**
+     * Framework distribution.
+     *
+     * PostgreSQL JSONB arrays are expanded using CROSS JOIN LATERAL.
      */
     private function frameworkDistribution(
         string $tenantId,
         array $filters
     ): array {
         $query = DB::table('security_controls as sc')
-            ->where('sc.tenant_id', $tenantId)
             ->crossJoin(
                 DB::raw(
-                    'LATERAL jsonb_array_elements_text(sc.frameworks) AS framework(value)'
+                    "LATERAL jsonb_array_elements_text(
+                        COALESCE(sc.frameworks, '[]'::jsonb)
+                    ) AS framework(value)"
                 )
-            );
+            )
+            ->where('sc.tenant_id', $tenantId);
 
-        $this->applyControlFilters(
+        $this->applyQueryFilters(
             $query,
             $filters,
             'sc'
         );
 
-        if (!empty($filters['framework'])) {
-            $query->where(
-                'framework.value',
-                $filters['framework']
-            );
-        }
-
         return $query
             ->selectRaw(
-                'framework.value as value, COUNT(DISTINCT sc.id)::int as total'
+                'framework.value AS framework, COUNT(DISTINCT sc.id) AS total'
             )
+            ->whereRaw("NULLIF(BTRIM(framework.value), '') IS NOT NULL")
             ->groupBy('framework.value')
-            ->orderBy('framework.value')
+            ->orderByDesc('total')
             ->get()
-            ->mapWithKeys(function ($row): array {
-                return [
-                    $row->value => (int) $row->total,
-                ];
-            })
+            ->map(fn ($row): array => [
+                'framework' => $row->framework,
+                'total' => (int) $row->total,
+            ])
             ->all();
     }
 
     /**
-     * Group control creation activity by calendar month.
+     * Monthly control creation trend.
      */
     private function monthlyTrend(
         EloquentBuilder $baseQuery
     ): array {
         return (clone $baseQuery)
             ->selectRaw(
-                "TO_CHAR(DATE_TRUNC('month', security_controls.created_at), 'YYYY-MM') as month, COUNT(*)::int as total"
+                "TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month, COUNT(*) AS total"
             )
-            ->groupByRaw(
-                "DATE_TRUNC('month', security_controls.created_at)"
-            )
-            ->orderByRaw(
-                "DATE_TRUNC('month', security_controls.created_at)"
-            )
+            ->groupByRaw("DATE_TRUNC('month', created_at)")
+            ->orderByRaw("DATE_TRUNC('month', created_at) ASC")
             ->get()
-            ->map(function ($row): array {
-                return [
-                    'month' => $row->month,
-                    'total' => (int) $row->total,
-                ];
-            })
+            ->map(fn ($row): array => [
+                'month' => $row->month,
+                'total' => (int) $row->total,
+            ])
             ->all();
     }
 
     /**
-     * Validate dashboard filters.
+     * Count distinct controls requiring management attention.
      */
-    private function validateFilters(array $filters): array
-    {
-        $allowedFilters = [
-            'date_from',
-            'date_to',
-            'control_domain',
-            'control_type',
-            'framework',
-            'implementation_status',
-            'effectiveness',
-            'owner_user_id',
-        ];
-
-        $filters = array_intersect_key(
-            $filters,
-            array_flip($allowedFilters)
-        );
-
-        if (
-            !empty($filters['date_from'])
-            && !empty($filters['date_to'])
-            && strtotime($filters['date_from']) > strtotime($filters['date_to'])
-        ) {
-            throw ValidationException::withMessages([
-                'date_to' => [
-                    'The date_to field must be after or equal to date_from.',
-                ],
-            ]);
-        }
-
-        return $filters;
+    private function controlsRequiringAttention(
+        EloquentBuilder $baseQuery
+    ): int {
+        return (clone $baseQuery)
+            ->where(function (EloquentBuilder $query): void {
+                $query
+                    ->whereIn('implementation_status', [
+                        'NOT_IMPLEMENTED',
+                        'PARTIALLY_IMPLEMENTED',
+                    ])
+                    ->orWhereIn('effectiveness', [
+                        'PARTIALLY_EFFECTIVE',
+                        'INEFFECTIVE',
+                    ]);
+            })
+            ->distinct()
+            ->count('security_controls.id');
     }
 }
