@@ -6,15 +6,20 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Services\Rbac\GrantRolePermissions;
 use App\Services\Rbac\RevokeRolePermissions;
+use App\Services\Tenant\TenantContextRunner;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Str;
 
 class RolePermissionController extends Controller
 {
+    public function __construct(
+        private readonly TenantContextRunner $tenantContextRunner
+    ) {
+    }
+
     /**
      * List permissions assigned to a tenant role.
      */
@@ -28,42 +33,62 @@ class RolePermissionController extends Controller
             $tenant_id
         );
 
-        $role = $this->findTenantRole(
-            DB::connection(),
+        $actorUserId = $this->resolveActorUserId($request);
+
+        $result = $this->tenantContextRunner->run(
             $trustedTenantId,
-            $role_id
+            $actorUserId,
+            'role.permissions.view',
+            function () use ($trustedTenantId, $role_id): array {
+                $connection = DB::connection();
+
+                $role = $this->findTenantRole(
+                    $connection,
+                    $trustedTenantId,
+                    $role_id
+                );
+
+                $permissions = $connection
+                    ->table('role_permissions')
+                    ->join(
+                        'permissions',
+                        'permissions.id',
+                        '=',
+                        'role_permissions.permission_id'
+                    )
+                    ->where(
+                        'role_permissions.tenant_id',
+                        $trustedTenantId
+                    )
+                    ->where(
+                        'role_permissions.role_id',
+                        $role->id
+                    )
+                    ->orderBy('permissions.module')
+                    ->orderBy('permissions.code')
+                    ->get([
+                        'permissions.id',
+                        'permissions.code',
+                        'permissions.module',
+                        'permissions.name',
+                        'permissions.description',
+                    ]);
+
+                return [
+                    'role' => [
+                        'id' => $role->id,
+                        'code' => $role->role_code,
+                        'name' => $role->name,
+                        'is_active' => $role->is_active,
+                    ],
+                    'permissions' => $permissions,
+                ];
+            }
         );
 
-        $permissions = DB::connection()
-            ->table('role_permissions')
-            ->join(
-                'permissions',
-                'permissions.id',
-                '=',
-                'role_permissions.permission_id'
-            )
-            ->where('role_permissions.tenant_id', $trustedTenantId)
-            ->where('role_permissions.role_id', $role->id)
-            ->orderBy('permissions.module')
-            ->orderBy('permissions.code')
-            ->get([
-                'permissions.id',
-                'permissions.code',
-                'permissions.module',
-                'permissions.name',
-                'permissions.description',
-            ]);
-
         return response()->json([
-            'data' => [
-                'role' => [
-                    'id' => $role->id,
-                    'code' => $role->role_code,
-                    'name' => $role->name,
-                    'is_active' => $role->is_active,
-                ],
-                'permissions' => $permissions,
-            ],
+            'success' => true,
+            'data' => $result,
         ]);
     }
 
@@ -117,6 +142,7 @@ class RolePermissionController extends Controller
         );
 
         return response()->json([
+            'success' => true,
             'message' => 'Permissions processed successfully.',
             'granted_count' => $grantedCount,
         ]);
@@ -172,6 +198,7 @@ class RolePermissionController extends Controller
         );
 
         return response()->json([
+            'success' => true,
             'message' => 'Permissions revoked successfully.',
             'revoked_count' => $revokedCount,
         ]);
