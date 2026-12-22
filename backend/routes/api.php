@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\RolePermissionAssignmentController;
 use App\Http\Controllers\Api\V1\RolePermissionBulkAssignmentController;
+use App\Http\Controllers\Api\V1\RolePermissionAssignmentPreviewController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditDashboardController;
 use App\Http\Controllers\Api\V1\PermissionCatalogController;
@@ -416,6 +417,13 @@ Route::middleware([
         )
             ->middleware('tenant.permission:role.permissions.view')
             ->name('tenants.roles.permission-assignment-catalog');
+
+        Route::post(
+            '/roles/{role_id}/permissions/preview',
+            [RolePermissionAssignmentPreviewController::class, 'store']
+        )
+            ->middleware('tenant.permission:role.permissions.view')
+            ->name('tenants.roles.permissions.preview');
 
         Route::post(
             '/roles/{role_id}/permissions/bulk',
