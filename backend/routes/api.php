@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
+use App\Http\Controllers\Api\V1\RolePermissionAssignmentController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditDashboardController;
 use App\Http\Controllers\Api\V1\PermissionCatalogController;
@@ -404,7 +405,16 @@ Route::middleware([
         Route::get(
             '/roles/{role_id}/permissions',
             [RolePermissionController::class, 'index']
-        )->name('tenants.roles.permissions.index');
+        )
+            ->middleware('tenant.permission:role.permissions.view')
+            ->name('tenants.roles.permissions.index');
+
+        Route::get(
+            '/roles/{role_id}/permission-assignment-catalog',
+            [RolePermissionAssignmentController::class, 'index']
+        )
+            ->middleware('tenant.permission:role.permissions.view')
+            ->name('tenants.roles.permission-assignment-catalog');
 
         Route::post(
             '/roles/{role_id}/permissions',
