@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\V1\RolePermissionBulkAssignmentController;
 use App\Http\Controllers\Api\V1\RolePermissionAssignmentPreviewController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditController;
 use App\Http\Controllers\Api\V1\RolePermissionAuditDashboardController;
+use App\Http\Controllers\Api\V1\RolePermissionHistoricalStateController;
 use App\Http\Controllers\Api\V1\PermissionCatalogController;
 use App\Http\Controllers\Api\V1\TenantRoleController;
 use App\Http\Controllers\Api\V1\RiskController;
@@ -410,6 +411,13 @@ Route::middleware([
         )
             ->middleware('tenant.permission:role.permissions.view')
             ->name('tenants.roles.permissions.index');
+
+        Route::get(
+            '/roles/{role_id}/permissions/historical-state',
+            [RolePermissionHistoricalStateController::class, 'show']
+        )
+            ->middleware('tenant.permission:role.audit.view')
+            ->name('tenants.roles.permissions.historical-state');
 
         Route::get(
             '/roles/{role_id}/permission-assignment-catalog',
