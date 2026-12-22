@@ -16,7 +16,7 @@ class RolePermissionAuditController extends Controller
     }
 
     /**
-     * List role permission audit events.
+     * List role permission audit events and their state transitions.
      */
     public function index(
         Request $request,
