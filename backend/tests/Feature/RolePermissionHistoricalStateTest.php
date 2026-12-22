@@ -4,7 +4,6 @@
 namespace Tests\Feature;
 
 use App\Models\RolePermissionAudit;
-use App\Services\Tenant\TenantContextRunner;
 use App\Services\RolePermissionHistoricalStateService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -185,8 +184,7 @@ class RolePermissionHistoricalStateTest extends TestCase
 
         $this->assertSame(
             'CONDITIONALLY_RECONSTRUCTED',
-            $result['summary']['reconstruction_status']
-                ?? $result['reconstruction_status']
+            $result['reconstruction_status']
         );
     }
 }
