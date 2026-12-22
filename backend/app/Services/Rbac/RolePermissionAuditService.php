@@ -160,8 +160,35 @@ class RolePermissionAuditService
                         $page
                     );
 
+                $items = collect($paginator->items())
+                    ->map(function ($item) {
+                        $isGranted = $item->event_type
+                            === 'PERMISSION_GRANTED';
+
+                        $item->transition = [
+                            'before' => [
+                                'is_assigned' => !$isGranted,
+                            ],
+                            'after' => [
+                                'is_assigned' => $isGranted,
+                            ],
+                        ];
+
+                        $item->change = [
+                            'type' => $isGranted ? 'GRANT' : 'REVOKE',
+                            'permission_code' => $item->permission_code,
+                            'description' => $isGranted
+                                ? 'Permission granted to role'
+                                : 'Permission revoked from role',
+                        ];
+
+                        return $item;
+                    })
+                    ->values()
+                    ->all();
+
                 return [
-                    'items' => $paginator->items(),
+                    'items' => $items,
                     'pagination' => [
                         'current_page' => $paginator->currentPage(),
                         'per_page' => $paginator->perPage(),
