@@ -3,6 +3,7 @@
 
 use Illuminate\Support\Facades\Route;
 
+use App\Http\Controllers\Api\V1\MyTenantController;
 use App\Http\Controllers\Api\V1\TenantContextController;
 use App\Http\Controllers\Api\V1\RolePermissionController;
 use App\Http\Controllers\Api\V1\RolePermissionAssignmentController;
@@ -39,6 +40,23 @@ Route::get('/v1/health', function () {
         'status' => 'healthy',
     ]);
 })->name('api.health');
+
+/*
+|--------------------------------------------------------------------------
+| Authenticated User - Tenant Discovery
+|--------------------------------------------------------------------------
+|
+| This route must remain outside tenant.context because the user
+| has not selected a tenant yet.
+|
+*/
+
+Route::middleware('auth:sanctum')
+    ->get(
+        '/v1/my/tenants',
+        [MyTenantController::class, 'index']
+    )
+    ->name('api.my.tenants.index');
 
 /*
 |--------------------------------------------------------------------------
