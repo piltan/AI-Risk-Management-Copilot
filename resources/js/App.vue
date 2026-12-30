@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from './i18n'
 import LanguageSwitcher from './components/LanguageSwitcher.vue'
 import RiskRegister from './components/RiskRegister.vue'
@@ -10,9 +10,86 @@ import { useRiskStore } from './stores/riskStore'
 import type { RiskRecord } from './types/risk'
 import { calculateRiskLevel } from './types/risk'
 
+interface Tenant {
+    tenant_id: string
+    name: string
+    slug: string
+    role_code: string
+}
+
+interface TenantApiResponse {
+    success: boolean
+    data?: Tenant[]
+    message?: string
+}
+
 const { locale, direction, t } = useI18n()
 const activeMenu = ref('dashboard')
 const riskStore = useRiskStore()
+
+// Tenant state
+const tenants = ref<Tenant[]>([])
+const activeTenantId = ref('')
+const tenantsLoading = ref(true)
+const tenantError = ref('')
+
+const activeTenant = computed(() =>
+    tenants.value.find(tenant => tenant.tenant_id === activeTenantId.value) ?? null
+)
+
+async function loadTenants(): Promise<void> {
+    tenantsLoading.value = true
+    tenantError.value = ''
+
+    try {
+        const response = await fetch('/api/v1/my/tenants', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+        })
+
+        if (!response.ok) {
+            throw new Error(
+                response.status === 401
+                    ? 'Authentication is required.'
+                    : `Unable to load organizations (${response.status}).`
+            )
+        }
+
+        const result = await response.json() as TenantApiResponse
+
+        if (!result.success || !Array.isArray(result.data)) {
+            throw new Error(result.message || 'Invalid tenant response.')
+        }
+
+        tenants.value = result.data
+
+        if (
+            !activeTenantId.value ||
+            !tenants.value.some(
+                tenant => tenant.tenant_id === activeTenantId.value
+            )
+        ) {
+            activeTenantId.value = tenants.value[0]?.tenant_id ?? ''
+        }
+    } catch (error) {
+        tenants.value = []
+        activeTenantId.value = ''
+
+        tenantError.value = error instanceof Error
+            ? error.message
+            : 'An unexpected error occurred while loading organizations.'
+    } finally {
+        tenantsLoading.value = false
+    }
+}
+
+onMounted(() => {
+    void loadTenants()
+})
 
 const initialRisks: RiskRecord[] = [
     {
@@ -195,7 +272,45 @@ const currentMenuLabel = computed(() =>
 
             <div class="workspace">
                 <small>{{ t('workspace.activeOrganization') }}</small>
-                <strong>{{ t('workspace.sampleOrganization') }}</strong>
+
+                <div v-if="tenantsLoading" class="tenant-status">
+                    در حال دریافت سازمان‌ها...
+                </div>
+
+                <div v-else-if="tenantError" class="tenant-error">
+                    {{ tenantError }}
+                    <button
+                        type="button"
+                        class="tenant-retry"
+                        @click="loadTenants"
+                    >
+                        تلاش مجدد
+                    </button>
+                </div>
+
+                <div v-else-if="tenants.length === 0" class="tenant-status">
+                    سازمان فعالی برای حساب کاربری یافت نشد.
+                </div>
+
+                <template v-else>
+                    <select
+                        v-model="activeTenantId"
+                        class="tenant-select"
+                        aria-label="انتخاب سازمان فعال"
+                    >
+                        <option
+                            v-for="tenant in tenants"
+                            :key="tenant.tenant_id"
+                            :value="tenant.tenant_id"
+                        >
+                            {{ tenant.name }}
+                        </option>
+                    </select>
+
+                    <small v-if="activeTenant">
+                        {{ activeTenant.role_code }}
+                    </small>
+                </template>
             </div>
 
             <nav>
@@ -240,7 +355,27 @@ const currentMenuLabel = computed(() =>
             </header>
 
             <section class="page">
-                <RiskRegister v-if="activeMenu === 'risks'" />
+
+                <div v-if="tenantError" class="tenant-alert" role="alert">
+                    دریافت اطلاعات سازمان با خطا مواجه شد.
+                    <button type="button" @click="loadTenants">
+                        تلاش مجدد
+                    </button>
+                </div>
+
+                <div
+                    v-else-if="!tenantsLoading && tenants.length === 0"
+                    class="tenant-alert"
+                    role="status"
+                >
+                    برای استفاده از سامانه، حساب کاربری باید حداقل یک عضویت فعال
+                    در سازمان داشته باشد.
+                </div>
+
+                <RiskRegister
+                    v-if="activeMenu === 'risks'"
+                    :tenant-id="activeTenantId"
+                />
 
                 <RiskMatrix
                     v-else-if="activeMenu === 'assessments'"
@@ -444,14 +579,63 @@ button {
     margin-bottom: 24px;
 }
 
-.workspace small,
-.workspace strong {
-    display: block;
-}
-
 .workspace small {
+    display: block;
     color: #9cabc4;
     margin-bottom: 5px;
+}
+
+.tenant-select {
+    width: 100%;
+    padding: 9px 8px;
+    border: 1px solid #40516d;
+    border-radius: 7px;
+    background: #263a5d;
+    color: white;
+    font: inherit;
+    font-size: 12px;
+}
+
+.tenant-select option {
+    background: #1d2b45;
+    color: white;
+}
+
+.tenant-status,
+.tenant-error {
+    color: #c4cede;
+    font-size: 11px;
+    line-height: 1.8;
+}
+
+.tenant-error {
+    color: #ffb4b4;
+}
+
+.tenant-retry {
+    display: block;
+    border: 0;
+    background: transparent;
+    color: #9fc2ff;
+    padding: 5px 0;
+    font-size: 11px;
+}
+
+.tenant-alert {
+    background: #fff4e5;
+    color: #8a5310;
+    border: 1px solid #f3d7ae;
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    font-size: 13px;
+}
+
+.tenant-alert button {
+    border: 0;
+    background: transparent;
+    color: #2458a7;
+    margin-inline-start: 10px;
 }
 
 nav {
