@@ -8,6 +8,10 @@ import AIRiskAssistant from './AIRiskAssistant.vue'
 import { useRiskStore } from '../stores/riskStore'
 import type { RiskRecord, RiskStatus, RiskPayload } from '../types/risk'
 
+const props = defineProps<{
+    tenantId: string
+}>()
+
 const { t, locale, direction } = useI18n()
 const riskStore = useRiskStore()
 const risks = riskStore.risks
@@ -21,6 +25,8 @@ const formKey = ref(0)
 const search = ref('')
 const selectedLevel = ref('all')
 const selectedStatus = ref('all')
+
+const hasActiveTenant = computed(() => Boolean(props.tenantId))
 
 const selectedRisk = computed(() =>
     risks.value.find(risk => risk.id === selectedRiskId.value) ?? null
@@ -120,6 +126,8 @@ function saveRisk(payload: RiskPayload): void {
 ---------------------------------- */
 
 function openAiAssistant(): void {
+    if (!hasActiveTenant.value) return
+
     showForm.value = false
     editingRisk.value = null
     selectedRiskId.value = null
@@ -179,6 +187,15 @@ function deleteRisk(id: string): void {
 <template>
     <section class="risk-register" :dir="direction">
 
+        <!-- Tenant validation -->
+        <div v-if="!hasActiveTenant" class="tenant-warning" role="alert">
+            {{
+                locale === 'fa'
+                    ? 'برای استفاده از این بخش ابتدا یک سازمان فعال انتخاب کنید.'
+                    : 'Select an active organization before using this section.'
+            }}
+        </div>
+
         <!-- Risk Details -->
         <RiskDetails
             v-if="selectedRisk"
@@ -189,8 +206,9 @@ function deleteRisk(id: string): void {
 
         <!-- AI Risk Assistant -->
         <AIRiskAssistant
-            v-else-if="showAiAssistant"
+            v-else-if="showAiAssistant && hasActiveTenant"
             :locale="locale"
+            :tenant-id="props.tenantId"
             @apply="applyAiSuggestion"
             @cancel="closeAiAssistant"
         />
@@ -219,6 +237,7 @@ function deleteRisk(id: string): void {
                     <button
                         type="button"
                         class="ai-button"
+                        :disabled="!hasActiveTenant"
                         @click="openAiAssistant"
                     >
                         ✦
@@ -447,6 +466,16 @@ function deleteRisk(id: string): void {
     color: #1e293b;
 }
 
+.tenant-warning {
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    border: 1px solid #f3d7ae;
+    border-radius: 8px;
+    background: #fff4e5;
+    color: #8a5310;
+    font-size: 13px;
+}
+
 .page-header {
     display: flex;
     align-items: center;
@@ -504,8 +533,13 @@ function deleteRisk(id: string): void {
     transition: background 0.2s ease;
 }
 
-.ai-button:hover {
+.ai-button:hover:not(:disabled) {
     background: #ede9fe;
+}
+
+.ai-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 .summary-grid {
