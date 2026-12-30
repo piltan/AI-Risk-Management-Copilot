@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { RiskPayload } from '../types/risk'
 
 type Locale = 'fa' | 'en'
@@ -105,7 +105,7 @@ const labels = computed(() => isFa.value ? {
     required: 'ابتدا شرح ریسک را وارد کنید.',
     missingTenant: 'شناسه سازمان فعال مشخص نیست.',
     serviceError: 'سرویس هوش مصنوعی در دسترس نیست یا هنوز راه‌اندازی نشده است.',
-    timeout: 'زمان انتظار برای دریافت نتیجه به پایان رسید. لطفاً وضعیت را دوباره بررسی کنید.',
+    timeout: 'زمان انتظار برای دریافت نتیجه به پایان رسید. لطفاً دوباره تلاش کنید.',
     invalidResponse: 'پاسخ دریافتی از سرویس معتبر نیست.',
     low: 'پایین',
     medium: 'متوسط',
@@ -141,7 +141,7 @@ const labels = computed(() => isFa.value ? {
     required: 'Please enter a risk description first.',
     missingTenant: 'The active tenant identifier is missing.',
     serviceError: 'The AI service is unavailable or has not been configured yet.',
-    timeout: 'The result polling time has expired. Please check the request again.',
+    timeout: 'The result polling time has expired. Please try again.',
     invalidResponse: 'The response received from the service is invalid.',
     low: 'Low',
     medium: 'Medium',
@@ -169,13 +169,10 @@ const queueStatusLabel = computed(() => {
     switch (queueStatus.value) {
         case 'queued':
             return labels.value.queued
-
         case 'processing':
             return labels.value.processing
-
         case 'completed':
             return labels.value.completed
-
         case 'failed':
             return labels.value.failed
     }
@@ -218,45 +215,58 @@ function waitForNextPoll(signal: AbortSignal): Promise<void> {
     })
 }
 
-function validateAnalysis(result: RiskAnalysis): void {
+function validateAnalysis(result: unknown): asserts result is RiskAnalysis {
+    if (
+        typeof result !== 'object' ||
+        result === null
+    ) {
+        throw new Error('Invalid AI response structure')
+    }
+
+    const item = result as Record<string, unknown>
+
     const validScore =
-        Number.isInteger(result.likelihood) &&
-        Number.isInteger(result.impact) &&
-        result.likelihood >= 1 &&
-        result.likelihood <= 5 &&
-        result.impact >= 1 &&
-        result.impact <= 5
+        Number.isInteger(item.likelihood) &&
+        Number.isInteger(item.impact) &&
+        Number(item.likelihood) >= 1 &&
+        Number(item.likelihood) <= 5 &&
+        Number(item.impact) >= 1 &&
+        Number(item.impact) <= 5
 
     const validResponse = [
         'avoid',
         'mitigate',
         'transfer',
         'accept',
-    ].includes(result.response)
+    ].includes(String(item.response))
 
     const validConfidence =
-        typeof result.confidence === 'number' &&
-        result.confidence >= 0 &&
-        result.confidence <= 100
+        typeof item.confidence === 'number' &&
+        Number.isFinite(item.confidence) &&
+        item.confidence >= 0 &&
+        item.confidence <= 100
+
+    const validStringArray = (value: unknown): boolean =>
+        Array.isArray(value) &&
+        value.every(entry => typeof entry === 'string')
 
     if (
-        !result ||
-        typeof result.title !== 'string' ||
-        !result.title.trim() ||
-        typeof result.description !== 'string' ||
-        !result.description.trim() ||
-        typeof result.category !== 'string' ||
-        !result.category.trim() ||
-        typeof result.context !== 'string' ||
-        typeof result.cause !== 'string' ||
-        typeof result.consequence !== 'string' ||
-        typeof result.existingControls !== 'string' ||
-        typeof result.treatmentPlan !== 'string' ||
+        typeof item.title !== 'string' ||
+        !item.title.trim() ||
+        typeof item.description !== 'string' ||
+        !item.description.trim() ||
+        typeof item.category !== 'string' ||
+        !item.category.trim() ||
+        typeof item.context !== 'string' ||
+        typeof item.cause !== 'string' ||
+        typeof item.consequence !== 'string' ||
+        typeof item.existingControls !== 'string' ||
+        typeof item.treatmentPlan !== 'string' ||
         !validScore ||
         !validResponse ||
         !validConfidence ||
-        !Array.isArray(result.recommendedControls) ||
-        !Array.isArray(result.assumptions)
+        !validStringArray(item.recommendedControls) ||
+        !validStringArray(item.assumptions)
     ) {
         throw new Error('Invalid AI response structure')
     }
@@ -312,7 +322,6 @@ async function fetchAnalysisStatus(
             headers: {
                 'Accept': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN': getCsrfToken(),
             },
             credentials: 'same-origin',
             cache: 'no-store',
@@ -358,10 +367,6 @@ async function pollAnalysis(
         queueStatus.value = statusResult.status
 
         if (statusResult.status === 'completed') {
-            if (!statusResult.result) {
-                throw new Error('Completed analysis has no result')
-            }
-
             validateAnalysis(statusResult.result)
 
             return statusResult.result
@@ -407,7 +412,9 @@ async function analyze(): Promise<void> {
             controller.signal
         )
 
-        analysis.value = result
+        if (props.tenantId) {
+            analysis.value = result
+        }
     } catch (err) {
         if (isAbortError(err)) {
             return
@@ -420,6 +427,11 @@ async function analyze(): Promise<void> {
             err.message === 'Analysis polling timeout'
         ) {
             error.value = labels.value.timeout
+        } else if (
+            err instanceof Error &&
+            err.message === 'Invalid AI response structure'
+        ) {
+            error.value = labels.value.invalidResponse
         } else if (
             err instanceof Error &&
             err.message === 'AI analysis failed'
@@ -460,26 +472,32 @@ function applySuggestion(): void {
         context: result.context || context.value,
         cause: result.cause,
         consequence: result.consequence,
+
+        // AI assessment is an initial inherent-risk estimate.
         inherentLikelihood: result.likelihood,
         inherentImpact: result.impact,
 
-        // Residual risk must be reviewed after existing controls.
-        residualLikelihood: result.likelihood,
-        residualImpact: result.impact,
-
-        // Target risk must be confirmed by the user.
-        targetLikelihood: result.likelihood,
-        targetImpact: result.impact,
-
-        existingControls: result.existingControls || '',
+        // Residual and target ratings must be assessed separately.
+        existingControls: result.existingControls,
         treatmentPlan: [
             result.treatmentPlan,
             ...result.recommendedControls.map(item => `- ${item}`),
         ].filter(Boolean).join('\n'),
-        response: result.response || 'mitigate',
+        response: result.response,
         status: 'open',
     })
 }
+
+// A tenant switch invalidates any in-progress analysis and old result.
+watch(
+    () => props.tenantId,
+    () => {
+        stopAnalysis()
+        analysis.value = null
+        error.value = ''
+        queueStatus.value = null
+    }
+)
 
 onBeforeUnmount(() => {
     stopAnalysis()
@@ -613,7 +631,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div
-                    v-if="analysis.assumptions?.length"
+                    v-if="analysis.assumptions.length"
                     class="result-section"
                 >
                     <h4>{{ labels.assumptions }}</h4>
