@@ -1,4 +1,3 @@
-
 <?php
 
 namespace App\Http\Controllers\Api\V1;
@@ -23,7 +22,7 @@ class MyTenantController extends Controller
 
         $tenants = DB::transaction(function () use ($user) {
 
-            // Establish trusted user context for membership discovery.
+            // Set trusted user context for membership discovery.
             DB::select(
                 "SELECT set_config('app.user_id', ?, true)",
                 [$user->id]
